@@ -2,6 +2,6 @@
     android:width="160dp" android:height="68.25dp"
     android:viewportWidth="1920" android:viewportHeight="819">
     <path android:fillColor="#FFF4E4" android:strokeColor="#FFF4E4"
-        android:strokeLineJoin="round" android:strokeWidth="13"
-        android:pathData="M361,233 L388,199 Q398,139 411,90 Q417,70 429,89 Q457,132 482,186 L511,186 Q539,124 566,81 Q578,62 584,85 L620,233 Z"/>
+        android:strokeLineJoin="round" android:strokeWidth="10"
+        android:pathData="M386,225 Q383,215 386,204 Q395,145 407,93 Q414,68 428,88 Q456,130 482,186 L507,186 Q535,124 562,80 Q574,62 584,86 Q601,148 613,205 L618,225 Z"/>
 </vector>

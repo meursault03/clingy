@@ -33,7 +33,7 @@ Proposta de tipos locais Bricolage Grotesque ExtraBold para títulos e DM Sans p
 **Estados comuns** • “Waiting to sync” para escrita pendente, “Couldn’t save. Try again” com rascunho preservado em erro. Sem acesso ocultar conteúdo. Ao iniciar offline sem cache, “Connect to load your agenda”. Sem mensagens de culpa ou rankings.
 
 ## Pets e movimento
-Ver references/poses.png. Olhos semicerrados e silhuetas simples. Orelhas, patas e cauda precisam permanecer legíveis em escala pequena. Gato preto recebe recorte claro sobre o fundo escuro. Cachorro mantém pelo marfim opaco. Cachecol, suéter listrado e boina são exemplos de peças. Não fixar espécie por pessoa ou roupa por gênero.
+Usar references/poses.png como referência aprovada de formas, cores, expressões e textura dos animais. A prévia de movimento em assets/duo/index.html usa essa prancha diretamente. Olhos semicerrados e silhuetas simples. Orelhas, patas e cauda precisam permanecer legíveis em escala pequena. Gato preto recebe recorte claro sobre o fundo escuro. Cachorro mantém pelo marfim opaco. Cachecol, suéter listrado e boina são exemplos de peças. Não fixar espécie por pessoa ou roupa por gênero.
 
 Para MVP comece com duas bases sentadas e uma peça intercambiável por espécie. Defina âncoras normalizadas por espécie e pose para pescoço, cabeça e torso. Ordem sugerida de desenho: cauda, corpo, roupa, cabeça, acessório e patas à frente do objeto. Marcar incompatibilidades por pose, preservar escolha ao retornar. Reusar poses com composição independente dos lados. Testar gato/gato, cachorro/cachorro e os dois pares mistos. Nunca exibir outro animal ao faltar uma pose.
 
