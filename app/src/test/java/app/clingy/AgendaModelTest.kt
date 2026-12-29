@@ -5,13 +5,30 @@ import java.time.Clock
 import java.time.Instant
 import java.time.LocalTime
 import java.time.ZoneOffset
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import org.junit.After
 import org.junit.Assert.*
+import org.junit.Before
 import org.junit.Test
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class AgendaModelTest {
     private val clock = Clock.fixed(Instant.EPOCH, ZoneOffset.UTC)
-    private val model = AgendaModel(clock, Agenda())
+    private lateinit var model: AgendaModel
     private val screen get() = model.screen.value
+
+    @Before fun setup() {
+        Dispatchers.setMain(UnconfinedTestDispatcher())
+        model = AgendaModel(clock, Agenda())
+    }
+
+    @After fun teardown() {
+        Dispatchers.resetMain()
+    }
 
     @Test fun invalidDraftStaysOpenAndDeleteCanBeCancelled() {
         val draft = Draft("Movie night", Participant.TOGETHER, screen.today, end = LocalTime.of(21, 0))
@@ -26,11 +43,13 @@ class AgendaModelTest {
         val done = screen.visible.single()
         assertTrue(done.completed)
         model.complete(done, false)
-        val editor = Editor(movie, movie.details.copy(title = "Cinema"))
+        val reopened = screen.visible.single()
+        assertFalse(reopened.completed)
+        val editor = Editor(reopened, reopened.details.copy(title = "Cinema"))
         model.edit(editor.copy(deleting = true))
         model.edit(editor)
         model.delete()
-        assertEquals(movie, screen.visible.single())
+        assertEquals(reopened, screen.visible.single())
         model.save()
         val edited = screen.visible.single()
         assertEquals("Cinema", edited.details.title)

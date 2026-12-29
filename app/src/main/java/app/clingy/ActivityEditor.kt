@@ -39,7 +39,14 @@ private fun pickTime(context: Context, time: LocalTime?, select: (LocalTime) -> 
 }
 
 @Composable
-fun ActivityEditor(editor: Editor, today: LocalDate, update: (Editor?) -> Unit, save: () -> Unit, delete: () -> Unit) {
+fun ActivityEditor(
+    editor: Editor,
+    today: LocalDate,
+    update: (Editor?) -> Unit,
+    save: () -> Unit,
+    delete: () -> Unit,
+    saveError: Boolean = false
+) {
     val draft = editor.draft
     val context = LocalContext.current
     val focus = LocalFocusManager.current
@@ -123,6 +130,7 @@ fun ActivityEditor(editor: Editor, today: LocalDate, update: (Editor?) -> Unit, 
                 }
             }
         }
+        if (saveError) ErrorLabel(R.string.save_failed)
         Button(save, Modifier.fillMaxWidth().heightIn(min = 56.dp), enabled = draft.issue == null) {
             Text(stringResource(R.string.save), fontWeight = FontWeight.Bold, fontSize = 18.sp)
         }
