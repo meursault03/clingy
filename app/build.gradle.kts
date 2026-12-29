@@ -10,6 +10,10 @@ if (listOf("google-services.json", "src/debug/google-services.json", "src/releas
     apply(plugin = "com.google.gms.google-services")
 }
 
+val versionMajor = 0
+val versionMinor = 1
+val versionPatch = 0
+
 android {
     namespace = "app.clingy"
     compileSdk = 36
@@ -17,8 +21,8 @@ android {
         applicationId = "app.clingy"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1"
+        versionCode = (versionMajor * 1_000_000) + (versionMinor * 10_000) + (versionPatch * 100)
+        versionName = "$versionMajor.$versionMinor.$versionPatch"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildTypes {
