@@ -1,10 +1,16 @@
 # clingy
 *CLINGY Loves It, Never Guilt-trips You.*
 
-Agenda Android privada para João e Bia. Este kit contém especificação e arte de pré-produção. Ainda não contém um projeto Gradle ou APK. Interface em inglês, documentação em português.
+Agenda Android privada para João e Bia. Projeto Kotlin e Jetpack Compose em um módulo `app`. Interface em inglês, documentação em português.
 
 ## Início local
-Abra /home/meursault/Projects/clingy no Codex. Se já houver arquivos, compare o kit em uma pasta temporária e integre sem sobrescrever instruções ou alterações locais. Use o texto de START.md como primeira mensagem.
+Abra a raiz no Android Studio com JDK 21 e SDK 36. O alvo mínimo é Android 8 (API 26). A variante debug usa dados fictícios em memória e o fuso do aparelho. Recriar a Activity preserva a sessão. Encerrar o processo descarta as mudanças. A variante release informa que a agenda ainda não foi configurada.
+
+- `./gradlew testDebugUnitTest lintDebug assembleDebug` verifica domínio, estado, dependências e build. A primeira execução baixa dependências do Google e Maven Central.
+- `./gradlew connectedDebugAndroidTest` executa o fluxo de interface em dispositivo ou emulador.
+- Para conferir RF02–03, use **+**, crie **Movie night** para **Together** às **19:30** e salve. Toque na linha para editar. Use o círculo para concluir e reabrir. Tente salvar com fim anterior ao início e corrija a data final. Limpar a data leva a **Anytime**.
+
+Calendar usa o seletor de data do sistema. Us, recorrência, lembretes e sincronização ficam para as etapas seguintes. Não use a demonstração como registro de compromissos reais.
 
 | Pergunta | Fonte |
 |---|---|
