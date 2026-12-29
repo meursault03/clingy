@@ -1,0 +1,15 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "clingy-sync-relay",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-29",
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  "vars": {
+    "FIREBASE_PROJECT_ID": "clingy-4cf00"
+  }
+}

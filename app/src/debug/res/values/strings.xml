@@ -1,5 +1,3 @@
 <resources>
-    <string name="first">Sam</string>
-    <string name="second">Alex</string>
     <string name="app_name">clingy (demo)</string>
 </resources>
