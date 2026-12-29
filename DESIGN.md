@@ -51,3 +51,8 @@ Us compacto mostra número e “days together”, expandido inclui dupla. Today 
 ## Revisão 2 • Wardrobe
 As seis exportações em references/figma/ prevalecem sobre os estudos anteriores para layout. [Arquivo editável](https://www.figma.com/design/OL1XwB4GAg771nd0PUEbuB) e [Wardrobe](https://www.figma.com/design/OL1XwB4GAg771nd0PUEbuB?node-id=1-194).
 O gato não tem boca nem marca central no focinho. Expressão pelos olhos, orelhas e postura. Preservar o traço granulado de poses.png. Em Eyes oferecer Side-eye (padrão), Round, Sleepy e Bright, independentes de espécie e roupa. Mostrar seleção na prévia, aplicar com Save look e descartar ao cancelar. A piscada restaura o estilo escolhido. A imagem do Figma é uma prévia estática. Preparar base sem olhos e camadas alinhadas por espécie antes de animar.
+
+### Continuidade do gato
+O gato tem quatro bigodes, dois de cada lado, sem boca ou marca central. Essa regra prevalece sobre as pranchas anteriores. No sofá de Today, a camada vetorial `sofa_whiskers` acompanha a imagem inteira, inclusive as margens transparentes. Não duplicar os fios ao substituir a base.
+
+No Wardrobe e nas poses de repouso, trabalho, sono e abraço, os estudos mostram só o par da esquerda. Completar o outro par ao preparar cada base. No abraço, respeitar a oclusão pelo cachorro. Os bigodes acompanham a cabeça, independentemente dos olhos, roupa ou lado da tela. Conferir início, meio e fim de cada gesto, piscada e retorno ao repouso, nos dois temas e em tamanho de widget. A pose estática com movimento reduzido segue a mesma regra.

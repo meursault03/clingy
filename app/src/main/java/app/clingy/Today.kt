@@ -184,6 +184,10 @@ private fun ActivityRow(entry: Entry, edit: () -> Unit, toggle: (Boolean) -> Uni
 @Composable
 private fun SofaScene(modifier: Modifier) {
     Box(modifier) {
+        if (isSystemInDarkTheme()) {
+            Image(painterResource(R.drawable.sofa_ear_outline), null, Modifier.matchParentSize())
+        }
         Image(painterResource(R.drawable.sofa), null, Modifier.matchParentSize())
+        Image(painterResource(R.drawable.sofa_whiskers), null, Modifier.matchParentSize())
     }
 }

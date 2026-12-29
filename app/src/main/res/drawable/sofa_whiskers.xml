@@ -1,0 +1,8 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="160dp" android:height="68.25dp"
+    android:viewportWidth="1920" android:viewportHeight="819">
+    <!-- Registered to the source canvas of sofa.png, including transparent margins. -->
+    <path android:strokeColor="#211D20" android:strokeLineCap="round" android:strokeWidth="10"
+        android:pathData="M371,287 Q328,283 285,301 M379,300 Q337,306 301,335
+                          M605,264 Q642,248 680,251 M602,279 Q642,266 680,270"/>
+</vector>
