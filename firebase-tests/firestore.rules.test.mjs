@@ -164,4 +164,76 @@ describe("Firestore security rules", () => {
     await assertFails(deleteDoc(doc(dbA, "shared", "access")));
     await assertFails(setDoc(doc(dbThird, "shared", "access"), { members: [THIRD_USER, MEMBER_A] }));
   });
+
+  it("validates shared/home sinceDate, zoneId, and member display names", async () => {
+    const dbA = memberDb(MEMBER_A);
+    const dbB = memberDb(MEMBER_B);
+    const homeRefA = doc(dbA, "shared", "home");
+    const homeRefB = doc(dbB, "shared", "home");
+
+    // Backward-compatible minimal doc without names or updatedAt
+    await assertSucceeds(setDoc(homeRefA, { sinceDate: null, zoneId: "America/Fortaleza" }));
+    // Full doc with real names and timestamp
+    await assertSucceeds(setDoc(homeRefB, {
+      sinceDate: "2024-09-08",
+      zoneId: "America/Fortaleza",
+      names: { [MEMBER_A]: "PersonA", [MEMBER_B]: "PersonB" },
+      updatedAt: 1000
+    }));
+    await assertSucceeds(getDoc(homeRefA));
+
+    // Invalid date format
+    await assertFails(setDoc(homeRefA, { sinceDate: "08/09/2024", zoneId: "America/Fortaleza" }));
+    // Unknown member key in names map
+    await assertFails(setDoc(homeRefA, {
+      sinceDate: "2024-09-08",
+      zoneId: "America/Fortaleza",
+      names: { [THIRD_USER]: "Intruder" }
+    }));
+    // Blank or overly long display name
+    await assertFails(setDoc(homeRefA, {
+      sinceDate: "2024-09-08",
+      zoneId: "America/Fortaleza",
+      names: { [MEMBER_A]: "   " }
+    }));
+    await assertFails(setDoc(homeRefA, {
+      sinceDate: "2024-09-08",
+      zoneId: "America/Fortaleza",
+      names: { [MEMBER_A]: "x".repeat(41) }
+    }));
+    // Unknown field
+    await assertFails(setDoc(homeRefA, {
+      sinceDate: "2024-09-08",
+      zoneId: "America/Fortaleza",
+      extra: true
+    }));
+    // Delete denied
+    await assertFails(deleteDoc(homeRefA));
+  });
+
+  it("restricts preferences/{uid} strictly to its owner and validates FCM fields", async () => {
+    const dbA = memberDb(MEMBER_A);
+    const dbB = memberDb(MEMBER_B);
+    const dbThird = memberDb(THIRD_USER);
+
+    const prefAA = doc(dbA, "preferences", MEMBER_A);
+    const prefBA = doc(dbB, "preferences", MEMBER_A);
+    const prefThirdA = doc(dbThird, "preferences", MEMBER_A);
+
+    await assertSucceeds(setDoc(prefAA, { fcmToken: "synthetic-device-token-123", fcmUpdatedAt: 1000 }));
+    await assertSucceeds(getDoc(prefAA));
+    // Clearing token on sign-out
+    await assertSucceeds(setDoc(prefAA, { fcmToken: null, fcmUpdatedAt: 2000 }));
+
+    // Partner and third users cannot read or write owner's private preferences
+    await assertFails(getDoc(prefBA));
+    await assertFails(setDoc(prefBA, { fcmToken: "override", fcmUpdatedAt: 3000 }));
+    await assertFails(getDoc(prefThirdA));
+    await assertFails(setDoc(prefThirdA, { fcmToken: "override", fcmUpdatedAt: 3000 }));
+
+    // Unknown field, blank token, or delete denied
+    await assertFails(setDoc(prefAA, { fcmToken: "abc", fcmUpdatedAt: 3000, extra: true }));
+    await assertFails(setDoc(prefAA, { fcmToken: "", fcmUpdatedAt: 3000 }));
+    await assertFails(deleteDoc(prefAA));
+  });
 });

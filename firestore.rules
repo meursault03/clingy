@@ -81,6 +81,39 @@ service cloud.firestore {
         && (data.deletedAt == null || (data.deletedAt is int && data.deletedAt >= 0));
     }
 
+    function validDisplayName(value) {
+      return value == null
+        || (value is string && value.trim().size() >= 1 && value.trim().size() <= 40);
+    }
+
+    function validMemberNames(names) {
+      return names is map
+        && names.keys().hasOnly(allowedMembers())
+        && (!(allowedMembers()[0] in names) || validDisplayName(names[allowedMembers()[0]]))
+        && (!(allowedMembers()[1] in names) || validDisplayName(names[allowedMembers()[1]]));
+    }
+
+    function validHome(data) {
+      return data.keys().hasOnly(['sinceDate', 'zoneId', 'names', 'updatedAt'])
+        && data.keys().hasAll(['sinceDate', 'zoneId'])
+        && (data.sinceDate == null
+          || (data.sinceDate is string && data.sinceDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')))
+        && data.zoneId is string
+        && data.zoneId.size() >= 1
+        && data.zoneId.size() <= 64
+        && (!('names' in data) || validMemberNames(data.names))
+        && (!('updatedAt' in data) || (data.updatedAt is int && data.updatedAt >= 0));
+    }
+
+    function validPreferences(data) {
+      return data.keys().hasOnly(['fcmToken', 'fcmUpdatedAt'])
+        && data.keys().hasAll(['fcmToken', 'fcmUpdatedAt'])
+        && (data.fcmToken == null
+          || (data.fcmToken is string && data.fcmToken.size() >= 1 && data.fcmToken.size() <= 512))
+        && data.fcmUpdatedAt is int
+        && data.fcmUpdatedAt >= 0;
+    }
+
     match /shared/access {
       allow read: if isNonAnonymous()
         && resource.data.members is list
@@ -91,11 +124,15 @@ service cloud.firestore {
 
     match /shared/home {
       allow read: if isAuthorized();
+      allow create, update: if isAuthorized() && validHome(request.resource.data);
+      allow delete: if false;
+    }
+
+    match /preferences/{uid} {
+      allow read: if isAuthorized() && request.auth.uid == uid;
       allow create, update: if isAuthorized()
-        && request.resource.data.keys().hasOnly(['sinceDate', 'zoneId'])
-        && (request.resource.data.sinceDate == null || request.resource.data.sinceDate is string)
-        && request.resource.data.zoneId is string
-        && request.resource.data.zoneId.size() >= 1;
+        && request.auth.uid == uid
+        && validPreferences(request.resource.data);
       allow delete: if false;
     }
 
