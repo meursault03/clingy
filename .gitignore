@@ -7,3 +7,6 @@ local.properties
 *.keystore
 google-services.json
 *.zip
+firebase-tests/node_modules/
+firebase-debug.log
+firestore-debug.log

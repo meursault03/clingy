@@ -85,6 +85,22 @@ fun Today(screen: Screen, show: (LocalDate?) -> Unit, edit: (Editor) -> Unit, co
                         if (day != null && !large) Text(day.label(), fontSize = 17.sp, fontWeight = FontWeight.Bold)
                     }
                     if (large && day != null) Text(day.label(), Modifier.padding(start = 10.dp))
+                    if (screen.pendingSync) {
+                        Text(
+                            stringResource(R.string.waiting_to_sync),
+                            Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            color = colors.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    if (screen.saveError) {
+                        Text(
+                            stringResource(R.string.save_failed),
+                            Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            color = colors.error,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
                     if (art) {
                         SofaScene(Modifier.fillMaxWidth().height(artHeight).padding(horizontal = 10.dp))
                         Spacer(Modifier.height(26.dp))
@@ -92,8 +108,15 @@ fun Today(screen: Screen, show: (LocalDate?) -> Unit, edit: (Editor) -> Unit, co
                 }
                 if (entries.isEmpty()) item {
                     Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(stringResource(R.string.empty))
-                        TextButton(onClick = add) { Text(stringResource(R.string.add_activity)) }
+                        val emptyText = when {
+                            screen.loading && screen.offline -> R.string.connect_to_load
+                            screen.loading -> R.string.loading
+                            else -> R.string.empty
+                        }
+                        Text(stringResource(emptyText))
+                        if (!screen.loading) {
+                            TextButton(onClick = add) { Text(stringResource(R.string.add_activity)) }
+                        }
                     }
                 }
                 items(entries, key = { it.id }) { entry ->

@@ -1,0 +1,121 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isNonAnonymous() {
+      return request.auth != null
+        && request.auth.token.firebase.sign_in_provider != 'anonymous';
+    }
+
+    function accessDoc() {
+      return get(/databases/$(database)/documents/shared/access);
+    }
+
+    function allowedMembers() {
+      return accessDoc().data.members;
+    }
+
+    function isAuthorized() {
+      return isNonAnonymous()
+        && exists(/databases/$(database)/documents/shared/access)
+        && allowedMembers() is list
+        && allowedMembers().size() == 2
+        && request.auth.uid in allowedMembers();
+    }
+
+    function validParticipants(participants) {
+      return participants is list
+        && participants.size() >= 1
+        && participants.size() <= 2
+        && participants[0] is string
+        && participants[0] in allowedMembers()
+        && (participants.size() == 1
+          || (participants[1] is string
+            && participants[1] in allowedMembers()
+            && participants[1] != participants[0]));
+    }
+
+    function validOptionalString(value) {
+      return value == null || (value is string && value.size() > 0 && value.size() <= 32);
+    }
+
+    function validInterval(data) {
+      return validOptionalString(data.date)
+        && validOptionalString(data.start)
+        && validOptionalString(data.endDate)
+        && validOptionalString(data.end)
+        && (data.end == null || data.start != null)
+        && (data.endDate == null || (data.date != null && data.end != null))
+        && (data.endDate == null || data.endDate >= data.date)
+        && (data.end == null
+          || (data.endDate != null && data.endDate > data.date)
+          || data.end > data.start);
+    }
+
+    function validActivity(data) {
+      return data.keys().hasOnly([
+          'title', 'createdBy', 'participants', 'date', 'start',
+          'endDate', 'end', 'zoneId', 'completed', 'revision',
+          'updatedAt', 'deletedAt'
+        ])
+        && data.keys().hasAll([
+          'title', 'createdBy', 'participants', 'date', 'start',
+          'endDate', 'end', 'zoneId', 'completed', 'revision',
+          'updatedAt', 'deletedAt'
+        ])
+        && data.title is string
+        && data.title.trim().size() >= 1
+        && data.title.trim().size() <= 160
+        && data.createdBy is string
+        && data.createdBy in allowedMembers()
+        && validParticipants(data.participants)
+        && validInterval(data)
+        && data.zoneId is string
+        && data.zoneId.size() >= 1
+        && data.zoneId.size() <= 64
+        && data.completed is bool
+        && data.revision is int
+        && data.revision >= 1
+        && data.updatedAt is int
+        && data.updatedAt >= 0
+        && (data.deletedAt == null || (data.deletedAt is int && data.deletedAt >= 0));
+    }
+
+    match /shared/access {
+      allow read: if isNonAnonymous()
+        && resource.data.members is list
+        && resource.data.members.size() == 2
+        && request.auth.uid in resource.data.members;
+      allow write: if false;
+    }
+
+    match /shared/home {
+      allow read: if isAuthorized();
+      allow create, update: if isAuthorized()
+        && request.resource.data.keys().hasOnly(['sinceDate', 'zoneId'])
+        && (request.resource.data.sinceDate == null || request.resource.data.sinceDate is string)
+        && request.resource.data.zoneId is string
+        && request.resource.data.zoneId.size() >= 1;
+      allow delete: if false;
+    }
+
+    match /activities/{activityId} {
+      allow read: if isAuthorized();
+      allow create: if isAuthorized()
+        && validActivity(request.resource.data)
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.revision == 1
+        && request.resource.data.deletedAt == null;
+      allow update: if isAuthorized()
+        && validActivity(request.resource.data)
+        && resource.data.deletedAt == null
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.revision == resource.data.revision + 1;
+      allow delete: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
