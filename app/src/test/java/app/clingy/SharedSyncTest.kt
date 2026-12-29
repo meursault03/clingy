@@ -1,6 +1,8 @@
 package app.clingy
 
 import app.clingy.data.AgendaGateway
+import app.clingy.data.SyncDiagnostics
+import app.clingy.relationship.HomeSpace
 import app.clingy.schedule.*
 import java.time.Clock
 import java.time.Instant
@@ -235,6 +237,9 @@ private class FakeDeviceGateway(
 
     private val state = MutableStateFlow(initialSnapshot())
     override val snapshots: StateFlow<SyncSnapshot> = state.asStateFlow()
+
+    override val home: StateFlow<HomeSpace> = MutableStateFlow(HomeSpace()).asStateFlow()
+    override val diagnostics: StateFlow<SyncDiagnostics> = MutableStateFlow(SyncDiagnostics()).asStateFlow()
 
     private val conflicts = MutableSharedFlow<SyncConflict>(extraBufferCapacity = 8)
     override val lateConflicts: SharedFlow<SyncConflict> = conflicts.asSharedFlow()

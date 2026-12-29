@@ -1,5 +1,6 @@
 package app.clingy
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -26,13 +27,17 @@ import app.clingy.data.requestGoogleIdToken
 import app.clingy.schedule.ConflictReason
 import app.clingy.schedule.SpaceAccess
 import app.clingy.schedule.SyncConflict
+import app.clingy.widget.EXTRA_OPEN_TAB
 import java.time.Clock
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+    private var pendingTab by mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingTab = intent?.getStringExtra(EXTRA_OPEN_TAB)
         enableEdgeToEdge()
         setContent {
             ClingyTheme {
@@ -42,15 +47,26 @@ class MainActivity : ComponentActivity() {
                     val model = viewModel<AgendaModel> {
                         AgendaModel(clock, createAgendaGateway(context.applicationContext, clock))
                     }
-                    AgendaContent(model)
+                    LaunchedEffect(pendingTab) {
+                        val tab = pendingTab ?: return@LaunchedEffect
+                        model.openTabFromExternal(tab)
+                        pendingTab = null
+                    }
+                    AgendaContent(model, clock)
                 }
             }
         }
     }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        pendingTab = intent.getStringExtra(EXTRA_OPEN_TAB)
+    }
 }
 
 @Composable
-private fun AgendaContent(model: AgendaModel) {
+private fun AgendaContent(model: AgendaModel, clock: Clock) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -92,10 +108,39 @@ private fun AgendaContent(model: AgendaModel) {
         }
         is SpaceAccess.Authorized -> {
             val editor = screen.editor
-            if (editor == null) {
-                Today(screen, model::show, model::edit, model::complete)
-            } else {
-                ActivityEditor(editor, screen.today, model::edit, model::save, model::delete, screen.saveError)
+            when {
+                screen.settingsOpen -> SettingsScreen(
+                    screen = screen,
+                    clock = clock,
+                    onClose = { model.openSettings(false) },
+                    onSaveNames = model::updateNames,
+                    onUpdateSinceDate = model::updateSinceDate,
+                    onUpdateZoneId = model::updateZoneId,
+                    onRefreshNow = model::refreshNow,
+                    onSignOut = model::signOut
+                )
+                editor != null -> ActivityEditor(
+                    editor = editor,
+                    today = screen.today,
+                    names = screen.home.names,
+                    update = model::edit,
+                    save = model::save,
+                    delete = model::delete,
+                    saveError = screen.saveError
+                )
+                else -> Today(
+                    screen = screen,
+                    show = model::show,
+                    edit = model::edit,
+                    complete = model::complete,
+                    clock = clock,
+                    onOpenTab = model::openTab,
+                    onChangeMonth = model::changeCalendarMonth,
+                    onChangeFilter = model::setFilter,
+                    onUpdateSinceDate = model::updateSinceDate,
+                    onRefreshNow = model::refreshNow,
+                    onOpenSettings = { model.openSettings(true) }
+                )
             }
             screen.conflict?.let { conflict ->
                 ConflictDialog(conflict, model::reapplyConflict, model::dismissConflict)

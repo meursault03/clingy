@@ -21,6 +21,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
+import app.clingy.relationship.CoupleNames
 import app.clingy.schedule.*
 import java.time.LocalDate
 import java.time.LocalTime
@@ -42,6 +43,7 @@ private fun pickTime(context: Context, time: LocalTime?, select: (LocalTime) -> 
 fun ActivityEditor(
     editor: Editor,
     today: LocalDate,
+    names: CoupleNames = CoupleNames(),
     update: (Editor?) -> Unit,
     save: () -> Unit,
     delete: () -> Unit,
@@ -86,7 +88,7 @@ fun ActivityEditor(
                         focus.clearFocus()
                         change(draft.copy(participant = person))
                     }.heightIn(min = 48.dp).padding(horizontal = 16.dp), contentAlignment = Alignment.Center) {
-                        Text(person.label(), color = if (active) Ink else colors.onSurface,
+                        Text(person.label(names), color = if (active) Ink else colors.onSurface,
                             fontWeight = FontWeight.Bold, textDecoration = if (active)
                                 androidx.compose.ui.text.style.TextDecoration.Underline else null)
                     }
