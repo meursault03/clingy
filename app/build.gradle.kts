@@ -1,6 +1,13 @@
 plugins {
     id("com.android.application") version "9.0.1"
     id("org.jetbrains.kotlin.plugin.compose") version "2.2.10"
+    id("com.google.gms.google-services") version "4.4.2" apply false
+}
+
+if (listOf("google-services.json", "src/debug/google-services.json", "src/release/google-services.json")
+        .any { file(it).exists() }
+) {
+    apply(plugin = "com.google.gms.google-services")
 }
 
 android {
@@ -26,15 +33,24 @@ android {
 
 dependencies {
     val compose = platform("androidx.compose:compose-bom:2025.12.00")
+    val firebase = platform("com.google.firebase:firebase-bom:33.12.0")
     implementation(compose)
+    implementation(firebase)
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.activity:activity-compose:1.12.2")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.10.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.10.0")
+    implementation("com.google.firebase:firebase-auth")
+    implementation("com.google.firebase:firebase-firestore")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.10.1")
+    implementation("androidx.credentials:credentials:1.5.0")
+    implementation("androidx.credentials:credentials-play-services-auth:1.5.0")
+    implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-tooling-preview")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.1")
     androidTestImplementation(compose)
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.7.0")
