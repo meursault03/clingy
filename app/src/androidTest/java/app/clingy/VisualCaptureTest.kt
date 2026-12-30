@@ -28,6 +28,7 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -255,14 +256,16 @@ class VisualCaptureTest {
     }
 
     @Test fun recordDuoHugRecovery() {
-        mount(sampleAgenda(dense = false), startTab = AppTab.US)
+        mount(sampleAgenda(dense = false), startTab = AppTab.TODAY)
+        ui.waitForIdle()
+        ui.onNode(hasText("Us") and hasClickAction()).performClick()
         ui.waitForIdle()
         Thread.sleep(1_200)
-        ui.onNodeWithContentDescription("Send a hug animation").performClick()
+        ui.onNodeWithContentDescription("Send a hug animation", useUnmergedTree = true).performClick()
         Thread.sleep(450)
         savePng("duo-hug-mid")
         Thread.sleep(1_800)
-        ui.onNodeWithContentDescription("Send a hug animation").performClick()
+        ui.onNodeWithContentDescription("Send a hug animation", useUnmergedTree = true).performClick()
         Thread.sleep(1_500)
     }
 
@@ -294,7 +297,7 @@ class VisualCaptureTest {
         Thread.sleep(900)
         ui.onNodeWithContentDescription("Previous month").performClick()
         Thread.sleep(800)
-        ui.onNode(hasText("Today") and hasClickAction()).performClick()
+        ui.onAllNodes(hasText("Today") and hasClickAction()).onLast().performClick()
         Thread.sleep(800)
     }
 

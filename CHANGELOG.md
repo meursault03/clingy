@@ -6,6 +6,25 @@ Versioning follows [Semantic Versioning 2.0.0](https://semver.org/):
 - `1.0.0` — first stable release.
 - Android `versionCode` is derived monotonically as `major * 1_000_000 + minor * 10_000 + patch * 100`.
 
+## [0.3.0] - 2026-12-29
+### Added
+- Pure Kotlin recurrence domain (`app.clingy.schedule.Recurrence.kt`): daily, multi-weekday weekly, monthly, and yearly rules with positive intervals and optional inclusive `until` dates, bounded-window expansion (no unbounded occurrence generation), Jan 31 / Feb 29 skip rules, overnight recurring spans, independent occurrence completion/editing/moving/skipping, and atomic "this and following" series split with exception migration.
+- Pure Kotlin notifications domain (`app.clingy.notifications.Notifications.kt`): independent per-participant notification preferences, personal per-activity reminders, bounded alarm planning, key diffing/cancellation, and daily summary trigger calculation in the couple timezone.
+- Android reminder scheduler (`ReminderScheduler`, `ReminderReceiver`): `AlarmManager.setAndAllowWhileIdle` (zero exact-alarm permissions), `POST_NOTIFICATIONS` graceful denial handling, `VISIBILITY_PRIVATE` lock-screen privacy, deduplication after retries/reconnects, cancellation on edit/delete/complete/sign-out, and rescheduling on boot, app update, time change, and timezone change.
+- Firestore Rules updated for additive optional `repeat` on `activities/{id}`, `activities/{id}/exceptions/{originalDate}` subcollection + `collectionGroup("exceptions")` read, and owner-only notification preference fields on `preferences/{uid}`. Preserves 100% backward compatibility with 0.2.0 documents. Isolated emulator suite: **9/9 pass**.
+- Local OFL typography bundled in `app/src/main/res/font/`: **Bricolage Grotesque** (Bold/ExtraBold) for display/headings and **DM Sans** (Regular/Medium/SemiBold/Bold) for body/UI, with SIL OFL 1.1 notices in `THIRD_PARTY_LICENSES.md`.
+- Reusable Compose Material 3 `ClingyDatePickerDialog` and `ClingyTimePickerDialog` with explicit UTC-midnight conversion so dates never shift in negative-UTC timezones.
+- Verification & DX harness: `./scripts/check.sh` (`--fast` and full), Detekt 2 (`detekt.yml`) banning 0-arg `LocalDate.now()`/`LocalDateTime.now()`, exhaustive sealed `TodayState`/`CalendarState` (`Loading`, `OfflineNoCache`, `Empty`, `Error`, `Content`), JVM Compose `ActivityEditorTest`, Roborazzi `ScreenshotTest` (8 baselines in `app/src/test/snapshots/`), and `DuoPalette` constants sampled from `hug_duo.png`.
+
+### Changed
+- **Today & Calendar**: Unified filtered projection (`All` / self / partner preserving `Together`), open-before-completed ordering (both app and Today widget) so completed items never obscure the next open item, distinct loading/empty/offline-without-cache/load-error states, preserved Calendar date & navigation context, repeat/reminder/overnight cues, and vector checkmark scaling cleanly at 200% font scale.
+- **ActivityEditor**: Progressive disclosure for optional Time, End, End date (with quick `Next day` helper), Repeat, and personal Reminder; keyboard-safe sticky bottom `Save`; inline validation; in-flight `saving` guard; immediate undoable non-recurring delete; 3-option scope prompt (`Just this one`, `This and following`, `Entire series`) for recurring edits/deletes.
+- **Us screen (Option A)**: Hero Honey counter + `DuoScene` with couple names inside the card; tap counter opens Material 3 date picker directly. Lower list streamlined to **Notifications & reminders** and **Sync status / Refresh**; full Settings accessible from the top-right gear (with pinned header/close button).
+- **Settings screen**: Added **Notifications & reminders** section with API 33+ permission prompt, independent RF06 switches, `FlowRow` default reminder chips, daily summary time picker, lock-screen privacy toggle, and honest inexact-timing note. Allows saving your name even when partner name is blank.
+- **DuoScene motion & fur continuity**: Removed continuous `withFrameNanos` loop and whole-image squeezing, floating, and rocking. Replaced with event-driven irregular blinking (`delay`-based independent cat/dog coroutines, zero frame ticks during static pauses), lifecycle suspension, reduced-motion support, restrained hug reaction with clean interruption/recovery, and grain-matched textured eyelid patches sampled directly from `hug_duo.png` (fixing warm ivory dog blink tone `#FBE3C3` and charcoal cat `#1F1A18`).
+- **Sync & data integrity**: Couple-timezone (`home.zoneId`) rollover in `AgendaModel` and `FirebaseAgendaGateway`, optimistic offline `shared/home` writes with `homeSaveError` surfacing, DataStore-backed pending conflict actions for offline process-death recovery, and widget snapshot/completion support for recurring occurrences.
+- **Visual polish**: Status/navigation bar icon contrast dynamically matches light/dark theme via `WindowCompat.getInsetsController`.
+
 ## [0.2.0] - 2026-12-29
 ### Added
 - Pure Kotlin `relationship` domain (`HomeSpace`, `CoupleNames`, `daysTogether` with start day = 0 in couple time zone, future-date rejection, display name validation and first-name extraction).

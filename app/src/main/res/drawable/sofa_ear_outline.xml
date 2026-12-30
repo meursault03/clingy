@@ -1,7 +1,13 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="160dp" android:height="68.25dp"
     android:viewportWidth="1920" android:viewportHeight="819">
-    <path android:fillColor="#FFF4E4" android:strokeColor="#FFF4E4"
-        android:strokeLineJoin="round" android:strokeWidth="10"
-        android:pathData="M386,225 Q383,215 386,204 Q395,145 407,93 Q414,68 428,88 Q456,130 482,186 L507,186 Q535,124 562,80 Q574,62 584,86 Q601,148 613,205 L618,225 Z"/>
+    <!-- Pixel-exact silhouette of the cat's ears/head above the sofa cushion in sofa.png (1920x819). -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFF4E4"
+        android:strokeAlpha="0.42"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="7"
+        android:pathData="M374,221 L384,208 L388,188 L392,164 L400,122 L408,86 Q415,78 424,83 L432,94 L444,113 L456,134 L468,157 L480,181 Q496,188 504,187 L512,175 L524,150 L536,127 L548,103 L560,83 Q572,71 580,78 L584,87 L592,113 L600,146 L608,181 L616,216 L619,224" />
 </vector>

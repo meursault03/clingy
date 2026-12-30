@@ -11,6 +11,8 @@ RF07 e RF10 com Today e Us. S23 → A36 e A36 → S23. Medir do commit confirmad
 ## M3 • Agenda
 RF04–06. Testar segunda e quarta até o último dia do semestre, 31 de janeiro, 29 de fevereiro, travessia da meia-noite, exceção movida e conclusão individual de série. Cancelar lembrete antigo ao mover. Desligar alertas em um aparelho e confirmar independência no outro. Verificar atualização do contador na virada do dia e sem data.
 
+Status 0.3.0: regras de domínio, expansão limitada, exceções, divisão atômica de série, preferências RF06, agendamento inexato (`setAndAllowWhileIdle`), tipografia local, `Us` Option A e `DuoScene` revisado implementados e verificados localmente (unitários, emulador Firestore 9/9, worker 4/4, `lintDebug`, `assembleDebug`, `assembleRelease` e testes instrumentados/capturas em AVD `Pixel_10_Pro`). **Pendente validação física em S23 ↔ A36**: matriz de latência M2 (0/12 linhas executadas), entrega FCM real com Worker relay implantado e comportamento real de Doze/notificações em ambos os aparelhos.
+
 ## M4 • Dupla e acabamento
 RF08–09 e widget Pets. Demonstrar dois animais iguais, salvar roupa, reiniciar, abraçar, cutucar, enviar surpresa, reagir à conclusão e dormir. Garantir ausência de replay após reconectar. Testar fonte 200%, TalkBack, movimento reduzido, telas pequenas, temas e widget estreito. Validar screenshots contra DESIGN.md.
 

@@ -14,12 +14,19 @@ Login Google e Firestore com um espaço fixo, sem pareamento público. Começar 
 ### Contratos propostos
 | Caminho lógico | Conteúdo e restrição |
 |---|---|
-| shared/home | sinceDate opcional YYYY-MM-DD, zoneId IANA sugerido America/Fortaleza. Ambos editam. |
-| activities/{id} | ID gerado uma vez no cliente, title 1–160 após trim, createdBy, participants 1–2 UIDs distintos permitidos, date?, start?, endDate?, end?, zoneId, repeat?, completed, revision, updatedAt, deletedAt?. |
-| activities/{id}/exceptions/{originalDate} | Identidade pela data original, mesmo após mover. Campos de substituição, skipped ou completed. Uma ocorrência por série/dia. |
-| pets/{uid} | species cat/dog, eyeStyle (side_eye, round, sleepy, bright), outfit por slot com IDs de catálogo estáveis. Proposta de edição pelo próprio usuário. |
-| gestures/{id} | from, to, kind, occurrenceRef?, createdAt. Destino é o parceiro. Reusar ID nos retries e ignorar eventos já vistos. |
-| preferences/{uid} | Preferências pessoais com leitura e escrita apenas pelo dono. Tokens de push fora de caminhos compartilhados. |
+| shared/home | sinceDate opcional YYYY-MM-DD, zoneId IANA sugerido America/Fortaleza, names map opcional (por UID permitido), updatedAt. Ambos editam. |
+| activities/{id} | ID gerado uma vez no cliente, title 1–160 após trim, createdBy, participants 1–2 UIDs distintos permitidos, date?, start?, endDate?, end?, zoneId, repeat? (opcional desde 0.3.0: `{frequency, interval, weekdays?, until?}`), completed, revision, updatedAt, deletedAt?. Docs 0.2.0 sem `repeat` permanecem válidos e lidos como não recorrentes. |
+| activities/{id}/exceptions/{originalDate} | Identidade pela data original (`YYYY-MM-DD`), mesmo após mover. Campos: `activityId`, `originalDate`, `skipped`, `completed`, `override?` (`title`, `participants`, `date`, `start`, `endDate`, `end`), `revision`, `updatedAt`. Leitura via `collectionGroup("exceptions")`. |
+| pets/{uid} | species cat/dog, eyeStyle (side_eye, round, sleepy, bright), outfit por slot com IDs de catálogo estáveis. Proposta de edição pelo próprio usuário (M4). |
+| gestures/{id} | from, to, kind, occurrenceRef?, createdAt. Destino é o parceiro. Reusar ID nos retries e ignorar eventos já vistos (M4). |
+| preferences/{uid} | Preferências pessoais com leitura e escrita apenas pelo dono (merge). Campos FCM (`fcmToken`, `fcmUpdatedAt`) + toggles RF06 (`notifyCreate`, `notifyComplete`, `notifyTogetherEdit`, `remindersEnabled`, `dailySummaryEnabled`, `dailySummaryTime`, `notifyAffection`, `defaultReminderMinutes`, `hideLockScreenDetails`, `activityReminders`, `prefsUpdatedAt`). |
+
+### Limitações de lembretes locais (0.3.0)
+- Agendamento usa `AlarmManager.setAndAllowWhileIdle(RTC_WAKEUP, ...)` — sem permissões `SCHEDULE_EXACT_ALARM` ou `USE_EXACT_ALARM`.
+- Em Android Doze / economia de bateria, lembretes podem sofrer desvio aproximado de ~1–15 min.
+- Sem permissão `POST_NOTIFICATIONS` (Android 13+), lembretes são ignorados silenciosamente e a agenda permanece 100% utilizável.
+- `SyncBootReceiver` reconcilia alarmes após `BOOT_COMPLETED`, `MY_PACKAGE_REPLACED`, `TIME_CHANGED` e `TIMEZONE_CHANGED` usando o snapshot local em DataStore.
+- Antes de gravar dados reais 0.3.0 em produção, publicar as regras atualizadas: `firebase deploy --only firestore:rules`.
 
 Datas civis separadas dos instantes de auditoria. repeat contém frequency, interval, weekdays e until inclusivo. Expandir apenas janela visível, incluir eventos que começaram antes dela e exceções movidas para dentro. Proposta para 31 e 29/02 inexistentes: pular. Para dividir série, limitar antiga à véspera e criar sucessora atomicamente. Validar as exceções futuras antes da divisão. Se houver conflito de mapeamento, preservar tudo e pedir resolução. Não materializar todos os dias.
 
