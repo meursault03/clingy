@@ -2,6 +2,8 @@ plugins {
     id("com.android.application") version "9.0.1"
     id("org.jetbrains.kotlin.plugin.compose") version "2.2.10"
     id("com.google.gms.google-services") version "4.4.2" apply false
+    id("dev.detekt") version "2.0.0-alpha.8"
+    id("io.github.takahirom.roborazzi") version "1.82.0"
 }
 
 if (listOf("google-services.json", "src/debug/google-services.json", "src/release/google-services.json")
@@ -11,7 +13,7 @@ if (listOf("google-services.json", "src/debug/google-services.json", "src/releas
 }
 
 val versionMajor = 0
-val versionMinor = 2
+val versionMinor = 3
 val versionPatch = 0
 
 android {
@@ -62,6 +64,25 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+            all {
+                it.systemProperty("robolectric.graphicsMode", "NATIVE")
+                it.jvmArgs("--enable-native-access=ALL-UNNAMED")
+            }
+        }
+    }
+}
+
+roborazzi {
+    outputDir.set(file("src/test/snapshots"))
+}
+
+detekt {
+    config.setFrom(rootProject.file("detekt.yml"))
+    buildUponDefaultConfig = false
+    allRules = false
 }
 
 dependencies {
@@ -87,8 +108,15 @@ dependencies {
     implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-tooling-preview")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
+    testImplementation(compose)
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.1")
+    testImplementation("androidx.compose.ui:ui-test-junit4")
+    testImplementation("org.robolectric:robolectric:4.16.1")
+    testImplementation("io.github.takahirom.roborazzi:roborazzi:1.82.0")
+    testImplementation("io.github.takahirom.roborazzi:roborazzi-compose:1.82.0")
+    testImplementation("io.github.takahirom.roborazzi:roborazzi-junit-rule:1.82.0")
     androidTestImplementation(compose)
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.7.0")
