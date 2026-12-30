@@ -13,9 +13,12 @@ import app.clingy.relationship.CoupleNames
 import app.clingy.relationship.DEFAULT_COUPLE_ZONE
 import app.clingy.relationship.HomeSpace
 import app.clingy.schedule.Agenda
+import app.clingy.schedule.ConflictAction
 import app.clingy.schedule.Draft
+import app.clingy.schedule.EditScope
 import app.clingy.schedule.Entry
 import app.clingy.schedule.Occurrence
+import app.clingy.schedule.OccurrenceTarget
 import app.clingy.schedule.Participant
 import app.clingy.schedule.RecurrenceFrequency
 import app.clingy.schedule.RecurrenceRule
@@ -83,18 +86,22 @@ data class PendingPushEvent(
     val createdAtMs: Long
 )
 
-data class PersistedPendingConflictAction(
-    val entryId: UUID,
-    val baseRevision: Long,
-    val kind: String, // "SAVE", "COMPLETE", "DELETE"
-    val done: Boolean = false,
-    val title: String? = null,
-    val participant: Participant? = null,
-    val date: LocalDate? = null,
-    val start: LocalTime? = null,
-    val endDate: LocalDate? = null,
-    val end: LocalTime? = null
-)
+data class PendingWrite(
+    val operationId: String,
+    val action: ConflictAction,
+    val expected: Entry,
+    val exception: SeriesException? = null
+) {
+    fun confirmedBy(agenda: Agenda): Boolean {
+        if (operationId == action.base.id.toString()) return false
+        if (exception != null) {
+            val stored = agenda.findException(exception.seriesId, exception.originalDate) ?: return false
+            return !stored.pending && stored == exception.copy(pending = false)
+        }
+        val stored = agenda.find(expected.id) ?: return false
+        return !stored.pending && stored == expected.copy(pending = false)
+    }
+}
 
 data class ReminderSnapshotData(
     val authorized: Boolean,
@@ -368,26 +375,31 @@ object WidgetSnapshotStore {
         return alreadyFired
     }
 
-    suspend fun savePendingConflictAction(context: Context, action: PersistedPendingConflictAction) {
+    suspend fun savePendingWrite(context: Context, write: PendingWrite) {
         context.widgetSnapshotDataStore.edit { prefs ->
-            val list = decodeConflictActions(prefs[KEY_PENDING_CONFLICT_ACTIONS])
-                .filterNot { it.entryId == action.entryId }
-                .toMutableList()
-            list += action
-            prefs[KEY_PENDING_CONFLICT_ACTIONS] = encodeConflictActions(list)
+            val items = JSONArray(prefs[KEY_PENDING_CONFLICT_ACTIONS] ?: "[]")
+            prefs[KEY_PENDING_CONFLICT_ACTIONS] = items.put(encodeWrite(write)).toString()
         }
     }
 
-    suspend fun removePendingConflictAction(context: Context, entryId: UUID) {
+    suspend fun removePendingWrite(context: Context, operationId: String) {
         context.widgetSnapshotDataStore.edit { prefs ->
-            val next = decodeConflictActions(prefs[KEY_PENDING_CONFLICT_ACTIONS]).filterNot { it.entryId == entryId }
-            prefs[KEY_PENDING_CONFLICT_ACTIONS] = encodeConflictActions(next)
+            val items = JSONArray(prefs[KEY_PENDING_CONFLICT_ACTIONS] ?: "[]")
+            val remaining = JSONArray()
+            for (i in 0 until items.length()) {
+                val item = items.getJSONObject(i)
+                if (item.optString("operationId", item.optString("entryId")) != operationId) remaining.put(item)
+            }
+            prefs[KEY_PENDING_CONFLICT_ACTIONS] = remaining.toString()
         }
     }
 
-    suspend fun readPendingConflictAction(context: Context, entryId: UUID): PersistedPendingConflictAction? {
-        val prefs = context.widgetSnapshotDataStore.data.first()
-        return decodeConflictActions(prefs[KEY_PENDING_CONFLICT_ACTIONS]).firstOrNull { it.entryId == entryId }
+    suspend fun pendingWrites(context: Context): List<PendingWrite> {
+        val raw = context.widgetSnapshotDataStore.data.first()[KEY_PENDING_CONFLICT_ACTIONS] ?: return emptyList()
+        val items = JSONArray(raw)
+        return (0 until items.length()).mapNotNull { index ->
+            runCatching { decodeWrite(items.getJSONObject(index)) }.getOrNull()
+        }
     }
 
     suspend fun markAndCheckDuplicateEvent(context: Context, eventId: String): Boolean {
@@ -504,6 +516,7 @@ object WidgetSnapshotStore {
                 .put("completed", entry.completed)
                 .put("revision", entry.revision)
                 .put("updatedAt", entry.updatedAt.toEpochMilli())
+            entry.deletedAt?.let { obj.put("deletedAt", it.toEpochMilli()) }
             d.date?.let { obj.put("date", it.toString()) }
             d.start?.let { obj.put("start", it.toString()) }
             d.endDate?.let { obj.put("endDate", it.toString()) }
@@ -563,7 +576,8 @@ object WidgetSnapshotStore {
                             id = id,
                             completed = obj.optBoolean("completed", false),
                             revision = obj.optLong("revision", 1L).coerceAtLeast(1L),
-                            updatedAt = Instant.ofEpochMilli(obj.optLong("updatedAt", 0L))
+                            updatedAt = Instant.ofEpochMilli(obj.optLong("updatedAt", 0L)),
+                            deletedAt = if (obj.has("deletedAt")) Instant.ofEpochMilli(obj.getLong("deletedAt")) else null
                         )
                     )
                 }
@@ -673,50 +687,59 @@ object WidgetSnapshotStore {
         }.getOrDefault(emptyMap())
     }
 
-    private fun encodeConflictActions(list: List<PersistedPendingConflictAction>): String {
-        val arr = JSONArray()
-        for (a in list) {
-            val obj = JSONObject()
-                .put("entryId", a.entryId.toString())
-                .put("baseRevision", a.baseRevision)
-                .put("kind", a.kind)
-                .put("done", a.done)
-            a.title?.let { obj.put("title", it) }
-            a.participant?.let { obj.put("participant", it.name) }
-            a.date?.let { obj.put("date", it.toString()) }
-            a.start?.let { obj.put("start", it.toString()) }
-            a.endDate?.let { obj.put("endDate", it.toString()) }
-            a.end?.let { obj.put("end", it.toString()) }
-            arr.put(obj)
+    internal fun encodeWrite(write: PendingWrite): JSONObject {
+        val action = write.action
+        val obj = JSONObject()
+            .put("operationId", write.operationId)
+            .put("base", encodeEntries(listOf(action.base)))
+            .put("expected", encodeEntries(listOf(write.expected)))
+        action.target?.let { obj.put("scope", it.scope.name).put("originalDate", it.date.toString()) }
+        write.exception?.let { obj.put("exception", encodeExceptions(listOf(it))) }
+        return when (action) {
+            is ConflictAction.SaveDraft -> obj.put("kind", "SAVE")
+                .put("draft", encodeEntries(listOf(action.base.copy(details = action.draft))))
+            is ConflictAction.SetCompleted -> obj.put("kind", "COMPLETE").put("done", action.done)
+            is ConflictAction.DeleteEntry -> obj.put("kind", "DELETE")
         }
-        return arr.toString()
     }
 
-    private fun decodeConflictActions(raw: String?): List<PersistedPendingConflictAction> {
-        if (raw.isNullOrBlank()) return emptyList()
-        return runCatching {
-            val arr = JSONArray(raw)
-            buildList {
-                for (i in 0 until arr.length()) {
-                    val obj = arr.optJSONObject(i) ?: continue
-                    val id = runCatching { UUID.fromString(obj.getString("entryId")) }.getOrNull() ?: continue
-                    add(
-                        PersistedPendingConflictAction(
-                            entryId = id,
-                            baseRevision = obj.optLong("baseRevision", 1L),
-                            kind = obj.optString("kind"),
-                            done = obj.optBoolean("done", false),
-                            title = obj.optString("title").takeIf { it.isNotBlank() },
-                            participant = obj.optString("participant").takeIf { it.isNotBlank() }?.let { runCatching { Participant.valueOf(it) }.getOrNull() },
-                            date = obj.optString("date").takeIf { it.isNotBlank() }?.let { runCatching { LocalDate.parse(it) }.getOrNull() },
-                            start = obj.optString("start").takeIf { it.isNotBlank() }?.let { runCatching { LocalTime.parse(it) }.getOrNull() },
-                            endDate = obj.optString("endDate").takeIf { it.isNotBlank() }?.let { runCatching { LocalDate.parse(it) }.getOrNull() },
-                            end = obj.optString("end").takeIf { it.isNotBlank() }?.let { runCatching { LocalTime.parse(it) }.getOrNull() }
-                        )
-                    )
-                }
-            }
-        }.getOrDefault(emptyList())
+    internal fun decodeWrite(obj: JSONObject): PendingWrite {
+        if (!obj.has("base")) return decodeLegacyWrite(obj)
+        val base = decodeEntries(obj.getString("base")).single()
+        val target = if (obj.has("scope") || obj.has("originalDate")) {
+            OccurrenceTarget(LocalDate.parse(obj.getString("originalDate")), EditScope.valueOf(obj.getString("scope")))
+        } else null
+        val action = when (obj.getString("kind")) {
+            "SAVE" -> ConflictAction.SaveDraft(base, decodeEntries(obj.getString("draft")).single().details, target)
+            "COMPLETE" -> ConflictAction.SetCompleted(base, obj.getBoolean("done"), target)
+            "DELETE" -> ConflictAction.DeleteEntry(base, target)
+            else -> error("Unknown pending operation")
+        }
+        return PendingWrite(
+            obj.getString("operationId"), action, decodeEntries(obj.getString("expected")).single(),
+            if (obj.has("exception")) decodeExceptions(obj.getString("exception")).single() else null
+        )
+    }
+
+    // Pre-release records lacked scope and the expected server payload. Never infer a series target.
+    private fun decodeLegacyWrite(obj: JSONObject): PendingWrite {
+        val id = UUID.fromString(obj.getString("entryId"))
+        val draft = Draft(
+            title = obj.optString("title", "Activity"),
+            participant = Participant.valueOf(obj.optString("participant", Participant.FIRST.name)),
+            date = obj.optString("date").takeIf { it.isNotBlank() }?.let { LocalDate.parse(it) },
+            start = obj.optString("start").takeIf { it.isNotBlank() }?.let { LocalTime.parse(it) },
+            end = obj.optString("end").takeIf { it.isNotBlank() }?.let { LocalTime.parse(it) },
+            endDate = obj.optString("endDate").takeIf { it.isNotBlank() }?.let { LocalDate.parse(it) }
+        )
+        val base = Entry(draft, Participant.FIRST, id, revision = obj.getLong("baseRevision"))
+        val action = when (obj.getString("kind")) {
+            "SAVE" -> ConflictAction.SaveDraft(base, draft)
+            "COMPLETE" -> ConflictAction.SetCompleted(base, obj.getBoolean("done"))
+            "DELETE" -> ConflictAction.DeleteEntry(base)
+            else -> error("Unknown pending operation")
+        }
+        return PendingWrite(id.toString(), action, base)
     }
 
     private fun encodePendingPushes(items: List<PendingPushEvent>): String {

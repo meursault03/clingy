@@ -45,7 +45,7 @@ let testEnv;
 
 before(async () => {
   testEnv = await initializeTestEnvironment({
-    projectId: "clingy-rules-test",
+    projectId: "demo-clingy",
     firestore: {
       rules: fs.readFileSync(RULES_PATH, "utf8"),
       host: "127.0.0.1",
@@ -213,6 +213,11 @@ describe("Firestore security rules", () => {
       }
     })));
 
+    const weekly = doc(dbA, "activities", "rec-weekly");
+    await assertFails(setDoc(weekly, movieNight({ revision: 2, completed: true })));
+    await assertSucceeds(setDoc(weekly, movieNight({ revision: 2, repeat: null })));
+    await assertSucceeds(setDoc(weekly, movieNight({ revision: 3 })));
+
     // Repeat without start date rejected
     await assertFails(setDoc(doc(dbA, "activities", "bad-rec-date"), movieNight({
       date: null,
@@ -314,6 +319,15 @@ describe("Firestore security rules", () => {
       prefsUpdatedAt: 1500
     }, { merge: true }));
     await assertSucceeds(setDoc(prefAA, { fcmToken: null, fcmUpdatedAt: 2000 }, { merge: true }));
+
+    await assertFails(setDoc(prefAA, { fcmToken: null, fcmUpdatedAt: 3000 }));
+    await assertFails(setDoc(prefAA, { dailySummaryTime: "25:00" }, { merge: true }));
+    await assertSucceeds(setDoc(prefAA, { activityReminders: { "act-2": 15 } },
+      { mergeFields: ["activityReminders"] }));
+    const stored = (await getDoc(prefAA)).data();
+    if ("act-1" in stored.activityReminders || stored.fcmToken !== null || !stored.notifyCreate) {
+      throw new Error("Replacing reminder map must retain token and settings only");
+    }
 
     // Partner and third users cannot read or write owner's private preferences
     await assertFails(getDoc(prefBA));

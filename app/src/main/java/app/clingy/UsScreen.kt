@@ -62,8 +62,8 @@ fun UsScreen(
     onUpdateSinceDate: (LocalDate?) -> Unit,
     onRefreshNow: () -> Unit,
     onOpenSettings: () -> Unit,
-    onOpenNotifications: () -> Unit = onOpenSettings,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenNotifications: () -> Unit = onOpenSettings
 ) {
     val colors = MaterialTheme.colorScheme
     val reducedMotion = rememberReducedMotion()

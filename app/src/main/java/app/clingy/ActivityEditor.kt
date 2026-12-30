@@ -38,6 +38,7 @@ import java.util.Locale
 
 private enum class ActiveEditorPicker { DATE, START_TIME, END_TIME, END_DATE, REPEAT_UNTIL }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ActivityEditor(
     editor: Editor,
@@ -369,27 +370,44 @@ fun ActivityEditor(
     editor.pendingScopeAction?.let { action ->
         val dismissScope = { update(editor.copy(pendingScopeAction = null)) }
         val titleRes = if (action == PendingScopeAction.SAVE) R.string.repeat_scope_save_title else R.string.repeat_scope_delete_title
-        AlertDialog(
+        ModalBottomSheet(
             onDismissRequest = dismissScope,
-            title = { Text(stringResource(titleRes), fontFamily = DisplayFont, fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    ScopeOptionRow(R.string.scope_this_only) {
-                        if (action == PendingScopeAction.SAVE) save(EditScope.THIS_ONLY) else delete(EditScope.THIS_ONLY)
-                    }
-                    ScopeOptionRow(R.string.scope_this_and_following) {
-                        if (action == PendingScopeAction.SAVE) save(EditScope.THIS_AND_FOLLOWING) else delete(EditScope.THIS_AND_FOLLOWING)
-                    }
-                    ScopeOptionRow(R.string.scope_entire_series) {
-                        if (action == PendingScopeAction.SAVE) save(EditScope.ENTIRE_SERIES) else delete(EditScope.ENTIRE_SERIES)
-                    }
+            containerColor = colors.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = stringResource(titleRes),
+                    modifier = Modifier.padding(bottom = 12.dp).semantics { heading() },
+                    fontFamily = DisplayFont,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+                ScopeOptionRow(R.string.scope_this_only) {
+                    if (action == PendingScopeAction.SAVE) save(EditScope.THIS_ONLY) else delete(EditScope.THIS_ONLY)
                 }
-            },
-            confirmButton = {},
-            dismissButton = {
-                TextButton(onClick = dismissScope) { Text(stringResource(R.string.cancel)) }
+                HorizontalDivider(color = colors.outline.copy(alpha = 0.25f))
+                ScopeOptionRow(R.string.scope_this_and_following) {
+                    if (action == PendingScopeAction.SAVE) save(EditScope.THIS_AND_FOLLOWING) else delete(EditScope.THIS_AND_FOLLOWING)
+                }
+                HorizontalDivider(color = colors.outline.copy(alpha = 0.25f))
+                ScopeOptionRow(R.string.scope_entire_series) {
+                    if (action == PendingScopeAction.SAVE) save(EditScope.ENTIRE_SERIES) else delete(EditScope.ENTIRE_SERIES)
+                }
+                Spacer(Modifier.height(10.dp))
+                TextButton(
+                    onClick = dismissScope,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                ) {
+                    Text(stringResource(R.string.cancel), color = colors.error, fontWeight = FontWeight.Bold)
+                }
             }
-        )
+        }
     }
 }
 
@@ -462,9 +480,13 @@ private fun RecurrenceControls(
             Text(stringResource(R.string.repeat_every), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
             val decDesc = stringResource(R.string.repeat_decrease)
             val incDesc = stringResource(R.string.repeat_increase)
-            OutlinedIconButton(
+            FilledTonalIconButton(
                 onClick = { if (rule.interval > 1) onUpdate(rule.copy(interval = rule.interval - 1)) },
                 enabled = rule.interval > 1,
+                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                    containerColor = colors.outline.copy(alpha = 0.14f),
+                    contentColor = colors.onSurface
+                ),
                 modifier = Modifier.size(48.dp).semantics { contentDescription = decDesc }
             ) { Text("−", fontWeight = FontWeight.Bold, fontSize = 18.sp) }
             Text(
@@ -472,17 +494,25 @@ private fun RecurrenceControls(
                 fontWeight = FontWeight.Bold,
                 style = MaterialTheme.typography.bodyLarge.copy(fontFeatureSettings = "tnum")
             )
-            OutlinedIconButton(
+            FilledTonalIconButton(
                 onClick = { onUpdate(rule.copy(interval = (rule.interval + 1).coerceAtMost(366))) },
+                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                    containerColor = colors.outline.copy(alpha = 0.14f),
+                    contentColor = colors.onSurface
+                ),
                 modifier = Modifier.size(48.dp).semantics { contentDescription = incDesc }
             ) { Text("+", fontWeight = FontWeight.Bold, fontSize = 18.sp) }
-            val unitRes = when (rule.frequency) {
-                RecurrenceFrequency.DAILY -> R.string.repeat_unit_day
-                RecurrenceFrequency.WEEKLY -> R.string.repeat_unit_week
-                RecurrenceFrequency.MONTHLY -> R.string.repeat_unit_month
-                RecurrenceFrequency.YEARLY -> R.string.repeat_unit_year
+            val unitPluralsRes = when (rule.frequency) {
+                RecurrenceFrequency.DAILY -> R.plurals.repeat_unit_days
+                RecurrenceFrequency.WEEKLY -> R.plurals.repeat_unit_weeks
+                RecurrenceFrequency.MONTHLY -> R.plurals.repeat_unit_months
+                RecurrenceFrequency.YEARLY -> R.plurals.repeat_unit_years
             }
-            Text(stringResource(unitRes), style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+            Text(
+                pluralStringResource(unitPluralsRes, rule.interval),
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.onSurfaceVariant
+            )
         }
 
         if (rule.frequency == RecurrenceFrequency.WEEKLY) {

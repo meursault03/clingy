@@ -1,7 +1,9 @@
 package app.clingy.data
 
 import android.content.Context
+import app.clingy.notifications.AgendaNotice
 import app.clingy.notifications.NotificationPreferences
+import app.clingy.notifications.eventId
 import app.clingy.relationship.CoupleNames
 import app.clingy.relationship.DEFAULT_COUPLE_ZONE
 import app.clingy.relationship.HomeSpace
@@ -22,7 +24,10 @@ import app.clingy.schedule.SyncSnapshot
 import app.clingy.schedule.WriteResult
 import app.clingy.schedule.conflictReasonFor
 import app.clingy.schedule.previousOccurrenceDate
+import app.clingy.schedule.staleOccurrence
+import app.clingy.schedule.target
 import app.clingy.widget.WidgetUpdater
+import com.google.android.gms.tasks.Task
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.GoogleAuthProvider
@@ -36,11 +41,9 @@ import com.google.firebase.firestore.firestoreSettings
 import com.google.firebase.firestore.persistentCacheSettings
 import com.google.firebase.messaging.FirebaseMessaging
 import java.time.Clock
-import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -51,6 +54,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 
@@ -80,7 +84,8 @@ class FirebaseAgendaGateway(
     private var activitiesPending = false
     private var exceptionsPending = false
     private var activitiesLoaded = false
-    private val pendingActions = ConcurrentHashMap<UUID, ConflictAction>()
+    private var restoring = emptyList<PendingWrite>()
+    private var exceptionsFromCache = true
 
     private val state = MutableStateFlow(SyncSnapshot(SpaceAccess.Checking, loading = true))
     override val snapshots: StateFlow<SyncSnapshot> = state.asStateFlow()
@@ -125,6 +130,7 @@ class FirebaseAgendaGateway(
         seededSelfName = false
         hasSyncedServerOnce = false
         activitiesLoaded = false
+        exceptionsFromCache = true
         latestEntries = emptyList()
         latestExceptions = emptyList()
 
@@ -140,7 +146,12 @@ class FirebaseAgendaGateway(
             return SpaceAccess.Denied
         }
         state.value = SyncSnapshot(SpaceAccess.Checking, loading = true)
-        val resolved = resolveDirectory(user.uid)
+        val resolved = try {
+            resolveDirectory(user.uid)
+        } catch (_: FirebaseFirestoreException) {
+            state.value = SyncSnapshot(SpaceAccess.Unavailable, loadError = true)
+            return SpaceAccess.Unavailable
+        }
         if (resolved == null) {
             clearLocalUnauthorized()
             state.value = SyncSnapshot(SpaceAccess.Denied)
@@ -149,8 +160,11 @@ class FirebaseAgendaGateway(
         directory = resolved
         val access = SpaceAccess.Authorized(Participant.FIRST)
         state.value = SyncSnapshot(access, loading = true)
+        prefsState.value = WidgetSnapshotStore.readNotificationPrefs(context)
+        remindersState.value = WidgetSnapshotStore.readActivityReminders(context)
         attachHomeListener(resolved)
         attachPrefsListener(user.uid)
+        restoring = WidgetSnapshotStore.pendingWrites(context)
         attachActivitiesListener(resolved, access)
         attachExceptionsListener(resolved, access)
         SyncScheduler.schedulePeriodicReconciliation(context)
@@ -168,8 +182,8 @@ class FirebaseAgendaGateway(
     private suspend fun clearLocalUnauthorized() {
         directory = null
         homeState.value = HomeSpace()
-        WidgetSnapshotStore.clearSession(context)
         ReminderScheduler.cancelAll(context)
+        WidgetSnapshotStore.clearSession(context)
         WidgetUpdater.updateAll(context)
     }
 
@@ -178,11 +192,7 @@ class FirebaseAgendaGateway(
             firestore.collection("shared").document("access").get().await()
         } catch (error: FirebaseFirestoreException) {
             if (error.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) return null
-            runCatching {
-                firestore.collection("shared").document("access").get(Source.CACHE).await()
-            }.getOrNull() ?: return null
-        } catch (_: Exception) {
-            return null
+            firestore.collection("shared").document("access").get(Source.CACHE).await()
         }
         return RemoteSyncEngine.parseMemberDirectory(uid, doc)
     }
@@ -273,14 +283,16 @@ class FirebaseAgendaGateway(
                     val data = doc.data ?: return@mapNotNull null
                     ExceptionMapper.toDomain(data, dir, pending = doc.metadata.hasPendingWrites())
                 }
+                exceptionsFromCache = snap.metadata.isFromCache
                 exceptionsPending = snap.metadata.hasPendingWrites()
                 if (activitiesLoaded) emitCombinedAgenda(access)
             }
     }
 
     private fun emitCombinedAgenda(access: SpaceAccess.Authorized) {
+        if (!activitiesLoaded) return
         val agenda = Agenda(latestEntries, latestExceptions)
-        val offline = activitiesFromCache
+        val offline = activitiesFromCache || exceptionsFromCache
         val emptyCacheOffline = offline && latestEntries.isEmpty() && !hasSyncedServerOnce
         state.value = SyncSnapshot(
             access = access,
@@ -291,6 +303,18 @@ class FirebaseAgendaGateway(
             loadError = false,
             emptyCacheOffline = emptyCacheOffline
         )
+        if (!offline && !activitiesPending && !exceptionsPending && restoring.isNotEmpty()) {
+            val writes = restoring
+            restoring = emptyList()
+            scope.launch {
+                for (write in writes) {
+                    if (write.confirmedBy(agenda)) {
+                        resolveConflict(write.operationId)
+                        triggerPushFlush()
+                    } else reportRejected(write, agenda.find(write.action.base.id))
+                }
+            }
+        }
         publishSnapshotAndReminders(agenda, homeState.value, offline)
     }
 
@@ -374,6 +398,7 @@ class FirebaseAgendaGateway(
             return setCompleted(occurrence.entry, done)
         }
         val dir = directory ?: return WriteResult.Failed(FailureReason.UNAUTHORIZED)
+        state.value.agenda.staleOccurrence(occurrence)?.let { return it }
         val existing = state.value.agenda.findException(occurrence.entry.id, occurrence.originalDate)
         val nextEx = if (existing == null) {
             SeriesException(
@@ -392,15 +417,17 @@ class FirebaseAgendaGateway(
                 pending = true
             )
         }
-        return writeException(nextEx, occurrence.entry, dir)
+        return writeException(nextEx, ConflictAction.SetCompleted(occurrence.entry, done, occurrence.target()), dir)
     }
 
     override suspend fun updateOccurrence(occurrence: Occurrence, draft: Draft, scope: EditScope): WriteResult {
+        if (occurrence.isRecurring && occurrence.originalDate == null) return WriteResult.Failed(FailureReason.INVALID)
         if (!occurrence.isRecurring || occurrence.originalDate == null || scope == EditScope.ENTIRE_SERIES) {
-            return update(occurrence.entry, draft)
+            return update(occurrence.entry, occurrence.seriesDraft(draft))
         }
         val dir = directory ?: return WriteResult.Failed(FailureReason.UNAUTHORIZED)
         val current = state.value.agenda
+        current.staleOccurrence(occurrence)?.let { return it }
         val latest = current.find(occurrence.entry.id) ?: return WriteResult.Conflict(null, conflictReasonFor(null))
         if (latest.isDeleted) return WriteResult.Conflict(latest, conflictReasonFor(latest))
 
@@ -429,7 +456,7 @@ class FirebaseAgendaGateway(
                         pending = true
                     )
                 }
-                writeException(nextEx, latest, dir)
+                writeException(nextEx, ConflictAction.SaveDraft(latest, draft, occurrence.target(scope)), dir)
             }
             EditScope.THIS_AND_FOLLOWING -> {
                 if (draft.issue != null) return WriteResult.Failed(FailureReason.INVALID)
@@ -455,45 +482,21 @@ class FirebaseAgendaGateway(
                         ExceptionMapper.toDocument(migrated, dir)
                     )
                 }
-                val event = PendingPushEvent(UUID.randomUUID().toString(), "agenda", System.currentTimeMillis())
-                WidgetSnapshotStore.enqueuePendingPush(context, event)
-                try {
-                    if (state.value.offline) {
-                        batch.commit()
-                        remindersState.value[latest.id]?.let { setActivityReminder(plan.successor.id, it) }
-                        WriteResult.Applied(plan.successor, pending = true)
-                    } else {
-                        batch.commit().await()
-                        WidgetSnapshotStore.recordCommitSent(context, System.currentTimeMillis())
-                        triggerPushFlush()
-                        remindersState.value[latest.id]?.let { setActivityReminder(plan.successor.id, it) }
-                        WriteResult.Applied(plan.successor, pending = false)
-                    }
-                } catch (error: FirebaseFirestoreException) {
-                    WidgetSnapshotStore.removePendingPush(context, event.eventId)
-                    if (error.code == FirebaseFirestoreException.Code.PERMISSION_DENIED ||
-                        error.code == FirebaseFirestoreException.Code.FAILED_PRECONDITION
-                    ) {
-                        val serverLatest = fetchLatest(latest.id)
-                        WriteResult.Conflict(serverLatest, conflictReasonFor(serverLatest))
-                    } else {
-                        WriteResult.Failed(FailureReason.NETWORK)
-                    }
-                } catch (_: Exception) {
-                    WidgetSnapshotStore.removePendingPush(context, event.eventId)
-                    WriteResult.Failed(FailureReason.NETWORK)
-                }
+                val action = ConflictAction.SaveDraft(latest, draft, occurrence.target(scope))
+                submitWrite(plan.successor, action) { batch.commit() }
             }
             EditScope.ENTIRE_SERIES -> update(latest, draft)
         }
     }
 
     override suspend fun deleteOccurrence(occurrence: Occurrence, scope: EditScope): WriteResult {
+        if (occurrence.isRecurring && occurrence.originalDate == null) return WriteResult.Failed(FailureReason.INVALID)
         if (!occurrence.isRecurring || occurrence.originalDate == null || scope == EditScope.ENTIRE_SERIES) {
             return delete(occurrence.entry)
         }
         val dir = directory ?: return WriteResult.Failed(FailureReason.UNAUTHORIZED)
         val current = state.value.agenda
+        current.staleOccurrence(occurrence)?.let { return it }
         val latest = current.find(occurrence.entry.id) ?: return WriteResult.Conflict(null, conflictReasonFor(null))
         if (latest.isDeleted) return WriteResult.Conflict(latest, conflictReasonFor(latest))
 
@@ -520,7 +523,7 @@ class FirebaseAgendaGateway(
                         pending = true
                     )
                 }
-                writeException(nextEx, latest, dir)
+                writeException(nextEx, ConflictAction.DeleteEntry(latest, occurrence.target(scope)), dir)
             }
             EditScope.THIS_AND_FOLLOWING -> {
                 val seriesStart = latest.details.date ?: return delete(latest)
@@ -540,49 +543,20 @@ class FirebaseAgendaGateway(
                         )
                     }
                 }
-                commitWrite(nextEntry, ActivityMapper.toDocument(nextEntry, dir, homeState.value.zoneId), ConflictAction.DeleteEntry(latest))
+                commitWrite(nextEntry, ActivityMapper.toDocument(nextEntry, dir, homeState.value.zoneId), ConflictAction.DeleteEntry(latest, occurrence.target(scope)))
             }
             EditScope.ENTIRE_SERIES -> delete(latest)
         }
     }
 
     private suspend fun writeException(
-        nextEx: SeriesException,
-        parentEntry: Entry,
+        exception: SeriesException,
+        action: ConflictAction,
         dir: MemberDirectory
     ): WriteResult {
-        val ref = firestore.collection("activities")
-            .document(nextEx.seriesId.toString())
-            .collection("exceptions")
-            .document(nextEx.originalDate.toString())
-        val payload = ExceptionMapper.toDocument(nextEx, dir)
-        val event = PendingPushEvent(UUID.randomUUID().toString(), "agenda", System.currentTimeMillis())
-        WidgetSnapshotStore.enqueuePendingPush(context, event)
-        return try {
-            if (state.value.offline) {
-                ref.set(payload)
-                WriteResult.Applied(parentEntry, pending = true)
-            } else {
-                ref.set(payload).await()
-                WidgetSnapshotStore.recordCommitSent(context, System.currentTimeMillis())
-                triggerPushFlush()
-                refreshDiagnostics()
-                WriteResult.Applied(parentEntry, pending = false)
-            }
-        } catch (error: FirebaseFirestoreException) {
-            WidgetSnapshotStore.removePendingPush(context, event.eventId)
-            if (error.code == FirebaseFirestoreException.Code.PERMISSION_DENIED ||
-                error.code == FirebaseFirestoreException.Code.FAILED_PRECONDITION
-            ) {
-                val latest = fetchLatest(parentEntry.id)
-                WriteResult.Conflict(latest, conflictReasonFor(latest))
-            } else {
-                WriteResult.Failed(FailureReason.NETWORK)
-            }
-        } catch (_: Exception) {
-            WidgetSnapshotStore.removePendingPush(context, event.eventId)
-            WriteResult.Failed(FailureReason.NETWORK)
-        }
+        val ref = firestore.collection("activities").document(action.base.id.toString())
+            .collection("exceptions").document(exception.originalDate.toString())
+        return submitWrite(action.base, action, exception) { ref.set(ExceptionMapper.toDocument(exception, dir)) }
     }
 
     override suspend fun updateNotificationPreferences(prefs: NotificationPreferences): Boolean {
@@ -590,8 +564,9 @@ class FirebaseAgendaGateway(
         prefsState.value = prefs
         WidgetSnapshotStore.writeNotificationPrefs(context, prefs)
         ReminderScheduler.reconcile(context, state.value.agenda, homeState.value.zoneId, prefs, remindersState.value, clock)
-        val payload = NotificationPreferencesMapper.toDocument(prefs, remindersState.value, System.currentTimeMillis())
-        val task = firestore.collection("preferences").document(uid).set(payload, SetOptions.merge())
+        val payload = NotificationPreferencesMapper.toDocument(prefs, remindersState.value, System.currentTimeMillis()) -
+            "activityReminders"
+        val task = firestore.collection("preferences").document(uid).set(payload, SetOptions.mergeFields(payload.keys.toList()))
         if (state.value.offline) return true
         return try {
             task.await()
@@ -612,7 +587,8 @@ class FirebaseAgendaGateway(
         ReminderScheduler.reconcile(context, state.value.agenda, homeState.value.zoneId, prefsState.value, updated, clock)
         val uid = auth.currentUser?.uid ?: return true
         val payload = NotificationPreferencesMapper.toDocument(prefsState.value, updated, System.currentTimeMillis())
-        val task = firestore.collection("preferences").document(uid).set(payload, SetOptions.merge())
+            .filterKeys { it == "activityReminders" || it == "prefsUpdatedAt" }
+        val task = firestore.collection("preferences").document(uid).set(payload, SetOptions.mergeFields(payload.keys.toList()))
         if (state.value.offline) return true
         return try {
             task.await()
@@ -709,124 +685,74 @@ class FirebaseAgendaGateway(
         payload: Map<String, Any?>,
         action: ConflictAction?
     ): WriteResult {
-        val ref = firestore.collection("activities").document(candidate.id.toString())
-        if (action != null) {
-            pendingActions[candidate.id] = action
-            persistConflictAction(action)
+        return submitWrite(candidate, action ?: ConflictAction.SaveDraft(candidate, candidate.details)) {
+            firestore.collection("activities").document(candidate.id.toString()).set(payload)
         }
-        val event = PendingPushEvent(
-            eventId = UUID.randomUUID().toString(),
-            kind = "agenda",
-            createdAtMs = System.currentTimeMillis()
-        )
+    }
+
+    private suspend fun submitWrite(
+        candidate: Entry,
+        action: ConflictAction,
+        exception: SeriesException? = null,
+        send: () -> Task<Void>
+    ): WriteResult {
+        val notice = when (action) {
+            is ConflictAction.SetCompleted -> AgendaNotice.COMPLETED
+            is ConflictAction.SaveDraft -> if (candidate.revision == 1L && exception == null && action.target == null)
+                AgendaNotice.CREATED else AgendaNotice.SHARED_EDIT
+            is ConflictAction.DeleteEntry -> AgendaNotice.SHARED_EDIT
+        }
+        val event = PendingPushEvent(notice.eventId(candidate, exception), "agenda", System.currentTimeMillis())
+        val write = PendingWrite(event.eventId, action, candidate, exception)
+        WidgetSnapshotStore.savePendingWrite(context, write)
         WidgetSnapshotStore.enqueuePendingPush(context, event)
-        val task = ref.set(payload)
+        val task = try {
+            send()
+        } catch (_: IllegalArgumentException) {
+            WidgetSnapshotStore.removePendingPush(context, event.eventId)
+            resolveConflict(event.eventId)
+            return WriteResult.Failed(FailureReason.INVALID)
+        }
         if (state.value.offline) {
-            task.addOnCompleteListener { result ->
-                val tracked = pendingActions.remove(candidate.id)
-                scope.launch { WidgetSnapshotStore.removePendingConflictAction(context, candidate.id) }
-                if (result.isSuccessful) {
-                    scope.launch {
-                        WidgetSnapshotStore.recordCommitSent(context, System.currentTimeMillis())
-                        triggerPushFlush()
-                        refreshDiagnostics()
-                    }
-                    return@addOnCompleteListener
-                }
-                scope.launch { WidgetSnapshotStore.removePendingPush(context, event.eventId) }
-                val ex = result.exception as? FirebaseFirestoreException
-                if (ex?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED ||
-                    ex?.code == FirebaseFirestoreException.Code.FAILED_PRECONDITION
-                ) {
-                    scope.launch {
-                        val resolvedAction = tracked ?: loadConflictAction(candidate.id) ?: return@launch
-                        val latest = fetchLatest(candidate.id)
-                        conflicts.tryEmit(SyncConflict(resolvedAction, latest, conflictReasonFor(latest)))
-                    }
+            val session = directory
+            scope.launch {
+                try {
+                    task.await()
+                    resolveConflict(event.eventId)
+                    triggerPushFlush()
+                } catch (_: FirebaseFirestoreException) {
+                    WidgetSnapshotStore.removePendingPush(context, event.eventId)
+                    if (directory === session) reportRejected(write, fetchLatest(action.base.id))
                 }
             }
             return WriteResult.Applied(candidate, pending = true)
         }
         return try {
             task.await()
-            pendingActions.remove(candidate.id)
-            WidgetSnapshotStore.removePendingConflictAction(context, candidate.id)
-            WidgetSnapshotStore.recordCommitSent(context, System.currentTimeMillis())
+            resolveConflict(event.eventId)
             triggerPushFlush()
-            refreshDiagnostics()
-            WriteResult.Applied(candidate.copy(pending = false), pending = false)
+            WriteResult.Applied(candidate.copy(pending = false))
         } catch (error: FirebaseFirestoreException) {
-            pendingActions.remove(candidate.id)
-            WidgetSnapshotStore.removePendingConflictAction(context, candidate.id)
             WidgetSnapshotStore.removePendingPush(context, event.eventId)
-            when (error.code) {
-                FirebaseFirestoreException.Code.PERMISSION_DENIED,
-                FirebaseFirestoreException.Code.FAILED_PRECONDITION -> {
-                    val latest = fetchLatest(candidate.id)
-                    if (action != null && (latest == null || latest.isDeleted || latest.revision != action.base.revision)) {
-                        WriteResult.Conflict(latest, conflictReasonFor(latest))
-                    } else {
-                        WriteResult.Failed(FailureReason.UNAUTHORIZED)
-                    }
-                }
-                FirebaseFirestoreException.Code.UNAVAILABLE -> WriteResult.Failed(FailureReason.NETWORK)
-                else -> WriteResult.Failed(FailureReason.NETWORK)
+            if (error.code == FirebaseFirestoreException.Code.PERMISSION_DENIED ||
+                error.code == FirebaseFirestoreException.Code.FAILED_PRECONDITION
+            ) {
+                val latest = fetchLatest(action.base.id)
+                WriteResult.Conflict(latest, conflictReasonFor(latest), event.eventId)
+            } else {
+                WriteResult.Failed(FailureReason.NETWORK)
             }
-        } catch (_: Exception) {
-            pendingActions.remove(candidate.id)
-            WidgetSnapshotStore.removePendingConflictAction(context, candidate.id)
-            WidgetSnapshotStore.removePendingPush(context, event.eventId)
-            WriteResult.Failed(FailureReason.NETWORK)
         }
     }
 
-    private suspend fun persistConflictAction(action: ConflictAction) {
-        val persisted = when (action) {
-            is ConflictAction.SaveDraft -> PersistedPendingConflictAction(
-                entryId = action.base.id,
-                baseRevision = action.base.revision,
-                kind = "SAVE",
-                title = action.draft.title,
-                participant = action.draft.participant,
-                date = action.draft.date,
-                start = action.draft.start,
-                endDate = action.draft.endDate,
-                end = action.draft.end
-            )
-            is ConflictAction.SetCompleted -> PersistedPendingConflictAction(
-                entryId = action.base.id,
-                baseRevision = action.base.revision,
-                kind = "COMPLETE",
-                done = action.done
-            )
-            is ConflictAction.DeleteEntry -> PersistedPendingConflictAction(
-                entryId = action.base.id,
-                baseRevision = action.base.revision,
-                kind = "DELETE"
-            )
-        }
-        WidgetSnapshotStore.savePendingConflictAction(context, persisted)
+    private suspend fun reportRejected(write: PendingWrite, latest: Entry?) {
+        WidgetSnapshotStore.removePendingPush(context, write.operationId)
+        conflicts.subscriptionCount.first { it > 0 }
+        conflicts.emit(SyncConflict(write.action, latest, conflictReasonFor(latest), write.operationId))
     }
 
-    private suspend fun loadConflictAction(entryId: UUID): ConflictAction? {
-        val persisted = WidgetSnapshotStore.readPendingConflictAction(context, entryId) ?: return null
-        val base = state.value.agenda.find(entryId) ?: return null
-        return when (persisted.kind) {
-            "SAVE" -> {
-                val draft = Draft(
-                    title = persisted.title ?: base.details.title,
-                    participant = persisted.participant ?: base.details.participant,
-                    date = persisted.date,
-                    start = persisted.start,
-                    endDate = persisted.endDate,
-                    end = persisted.end
-                )
-                ConflictAction.SaveDraft(base, draft)
-            }
-            "COMPLETE" -> ConflictAction.SetCompleted(base, persisted.done)
-            "DELETE" -> ConflictAction.DeleteEntry(base)
-            else -> null
-        }
+    override suspend fun resolveConflict(operationId: String) {
+        WidgetSnapshotStore.removePendingWrite(context, operationId)
     }
 
     private fun triggerPushFlush() {
@@ -841,7 +767,7 @@ class FirebaseAgendaGateway(
         val dir = directory ?: return null
         val doc = runCatching {
             firestore.collection("activities").document(id.toString()).get(Source.SERVER).await()
-        }.getOrNull() ?: return null
+        }.getOrNull() ?: return state.value.agenda.find(id)
         val data = doc.data ?: return null
         return ActivityMapper.toDomain(doc.id, data, dir, pending = false)
     }
@@ -858,7 +784,9 @@ class FirebaseAgendaGateway(
 
     override suspend fun signOut() {
         stopListeners()
-        pendingActions.clear()
+        directory = null
+        restoring = emptyList()
+        exceptionsFromCache = true
         RemoteSyncEngine.clearFcmToken(context)
         SyncScheduler.cancelAll(context)
         ReminderScheduler.cancelAll(context)

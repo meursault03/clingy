@@ -56,7 +56,8 @@ object ReminderScheduler {
         zoneId: ZoneId,
         prefs: NotificationPreferences,
         activityReminders: Map<UUID, Int>,
-        clock: Clock = Clock.systemDefaultZone()
+        clock: Clock = Clock.systemDefaultZone(),
+        restoreAlarms: Boolean = false
     ) {
         val appContext = context.applicationContext
         ensureChannels(appContext)
@@ -71,7 +72,7 @@ object ReminderScheduler {
             activityReminders = activityReminders,
             now = now
         )
-        val (toCancel, toSchedule) = diffScheduledKeys(snap.scheduledKeys, desired)
+        val (toCancel, toSchedule) = diffScheduledKeys(snap.scheduledKeys, desired, restoreAlarms)
 
         for (key in toCancel) {
             alarmManager.cancel(activityPendingIntent(appContext, key))
@@ -102,8 +103,6 @@ object ReminderScheduler {
         }
 
         val metaByKey = desired.associate { it.key to it.toMeta() }
-        WidgetSnapshotStore.writeNotificationPrefs(appContext, prefs)
-        WidgetSnapshotStore.writeActivityReminders(appContext, activityReminders)
         WidgetSnapshotStore.writeScheduledReminders(
             appContext,
             desired.map { it.key }.toSet(),
@@ -111,7 +110,10 @@ object ReminderScheduler {
         )
     }
 
-    suspend fun reconcileFromSnapshot(context: Context, clock: Clock = Clock.systemDefaultZone()) {
+    suspend fun reconcileFromSnapshot(
+        context: Context, clock: Clock = Clock.systemDefaultZone(),
+        restoreAlarms: Boolean = false
+    ) {
         val appContext = context.applicationContext
         val snap = WidgetSnapshotStore.readReminderSnapshot(appContext)
         if (!snap.authorized) {
@@ -125,7 +127,8 @@ object ReminderScheduler {
             zoneId = snap.zoneId,
             prefs = snap.prefs,
             activityReminders = snap.activityReminders,
-            clock = clock
+            clock = clock,
+            restoreAlarms = restoreAlarms
         )
     }
 

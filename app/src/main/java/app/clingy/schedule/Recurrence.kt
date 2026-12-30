@@ -56,6 +56,23 @@ data class Occurrence(
     val isMoved: Boolean get() = originalDate != null && effectiveDetails.date != null && effectiveDetails.date != originalDate
     val stableKey: String get() = "${entry.id}:${originalDate ?: "anytime"}"
 
+    fun seriesDraft(edit: Draft): Draft {
+        if (!isRecurring) return edit
+        val base = entry.details
+        val shown = effectiveDetails
+        val anchor = if (edit.date == shown.date) base.date else edit.date
+        val span = edit.date?.let { start -> edit.endDate?.let { ChronoUnit.DAYS.between(start, it) } }
+        return edit.copy(
+            title = if (edit.title == shown.title) base.title else edit.title,
+            participant = if (edit.participant == shown.participant) base.participant else edit.participant,
+            start = if (edit.start == shown.start) base.start else edit.start,
+            end = if (edit.end == shown.end) base.end else edit.end,
+            date = anchor,
+            endDate = if (edit.endDate == shown.endDate && edit.date == shown.date) base.endDate
+                else span?.let { anchor?.plusDays(it) }
+        )
+    }
+
     fun occursOn(day: LocalDate): Boolean {
         val first = effectiveDetails.date ?: return false
         val last = effectiveDetails.endDate ?: first
@@ -135,6 +152,7 @@ fun expandEntry(
     for (ex in exceptionsByOriginalDate.values) {
         if (ex.skipped || ex.originalDate in seenOriginalDates) continue
         val override = ex.overrideDetails ?: continue
+        if (ex.originalDate < seriesStart || (rule.until != null && ex.originalDate > rule.until)) continue
         val occ = Occurrence(
             entry = entry,
             originalDate = ex.originalDate,
@@ -257,6 +275,16 @@ fun previousOccurrenceDate(series: Entry, beforeExclusive: LocalDate): LocalDate
     val start = series.details.date ?: return null
     val rule = series.details.repeat ?: return null
     if (!beforeExclusive.isAfter(start)) return null
-    val candidates = generateDatesInWindow(start, rule, start, beforeExclusive.minusDays(1))
+    val end = minOf(beforeExclusive.minusDays(1), rule.until ?: beforeExclusive)
+    // At most one Gregorian cycle of candidate years, including sparse leap-day rules.
+    val unit = when (rule.frequency) {
+        RecurrenceFrequency.DAILY -> ChronoUnit.DAYS
+        RecurrenceFrequency.WEEKLY -> ChronoUnit.WEEKS
+        RecurrenceFrequency.MONTHLY -> ChronoUnit.MONTHS
+        RecurrenceFrequency.YEARLY -> ChronoUnit.YEARS
+    }
+    val steps = if (unit == ChronoUnit.YEARS) 400L else 12L
+    val from = if (unit.between(start, end) <= steps * rule.interval) start else end.minus(steps * rule.interval, unit)
+    val candidates = generateDatesInWindow(start, rule, from, end)
     return candidates.lastOrNull()
 }

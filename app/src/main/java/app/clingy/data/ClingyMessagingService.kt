@@ -20,12 +20,7 @@ class ClingyMessagingService : FirebaseMessagingService() {
     override fun onMessageReceived(message: RemoteMessage) {
         if (message.data["type"] != "sync") return
         val eventId = message.data["eventId"].orEmpty()
-        serviceScope.launch {
-            WidgetSnapshotStore.recordPushReceived(applicationContext, System.currentTimeMillis())
-            // Duplicate or out-of-order signals only trigger idempotent reconciliation per ADR 03.
-            WidgetSnapshotStore.markAndCheckDuplicateEvent(applicationContext, eventId)
-            RemoteSyncEngine.pullAndRefreshWidgets(applicationContext, preferServer = true)
-        }
+        SyncScheduler.enqueueIncomingSync(applicationContext, eventId)
     }
 
     override fun onDestroy() {

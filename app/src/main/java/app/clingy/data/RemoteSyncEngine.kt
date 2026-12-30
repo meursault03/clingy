@@ -1,6 +1,9 @@
 package app.clingy.data
 
 import android.content.Context
+import app.clingy.notifications.AgendaNotice
+import app.clingy.notifications.eventId
+import app.clingy.notifications.noticeFor
 import app.clingy.relationship.CoupleNames
 import app.clingy.relationship.DEFAULT_COUPLE_ZONE
 import app.clingy.relationship.HomeSpace
@@ -31,7 +34,7 @@ object RemoteSyncEngine {
         return FirebaseApp.initializeApp(context, options)
     }
 
-    suspend fun pullAndRefreshWidgets(context: Context, preferServer: Boolean = true): Boolean {
+    suspend fun pullAndRefreshWidgets(context: Context, preferServer: Boolean = true, eventId: String? = null): Boolean {
         val app = getOrInitApp(context) ?: run {
             WidgetUpdater.updateAll(context)
             return false
@@ -39,8 +42,8 @@ object RemoteSyncEngine {
         val auth = FirebaseAuth.getInstance(app)
         val user = auth.currentUser
         if (user == null || user.isAnonymous) {
-            WidgetSnapshotStore.clearSession(context)
             ReminderScheduler.cancelAll(context)
+            WidgetSnapshotStore.clearSession(context)
             WidgetUpdater.updateAll(context)
             return false
         }
@@ -50,8 +53,8 @@ object RemoteSyncEngine {
             firestore.collection("shared").document("access").get(source).await()
         }.getOrElse { error ->
             if (error is FirebaseFirestoreException && error.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
-                WidgetSnapshotStore.clearSession(context)
                 ReminderScheduler.cancelAll(context)
+                WidgetSnapshotStore.clearSession(context)
                 WidgetUpdater.updateAll(context)
                 return false
             }
@@ -61,8 +64,8 @@ object RemoteSyncEngine {
         }
 
         val dir = parseMemberDirectory(user.uid, accessDoc) ?: run {
-            WidgetSnapshotStore.clearSession(context)
             ReminderScheduler.cancelAll(context)
+            WidgetSnapshotStore.clearSession(context)
             WidgetUpdater.updateAll(context)
             return false
         }
@@ -94,7 +97,17 @@ object RemoteSyncEngine {
             ExceptionMapper.toDomain(data, dir, pending = doc.metadata.hasPendingWrites())
         }.orEmpty()
 
+        if (eventId != null && (activitiesSnap.metadata.isFromCache || exceptionsSnap?.metadata?.isFromCache != false)) {
+            return false
+        }
         val agenda = Agenda(entries, exceptions)
+        if (!eventId.isNullOrBlank()) {
+            val prefs = WidgetSnapshotStore.readNotificationPrefs(context)
+            val notice = agenda.noticeFor(eventId, prefs)
+            if (notice != null && !WidgetSnapshotStore.markAndCheckDuplicateEvent(context, eventId)) {
+                ReminderReceiver().postChange(context, notice, eventId, prefs.hideLockScreenDetails)
+            }
+        }
         WidgetSnapshotStore.writeAuthorizedSnapshot(
             context = context,
             agenda = agenda,
@@ -157,7 +170,7 @@ object RemoteSyncEngine {
                     updatedAt = Instant.ofEpochMilli(nowMs)
                 )
             }
-            val event = PendingPushEvent(UUID.randomUUID().toString(), "agenda", nowMs)
+            val event = PendingPushEvent(AgendaNotice.COMPLETED.eventId(null, nextEx), "agenda", nowMs)
             WidgetSnapshotStore.enqueuePendingPush(context, event)
             return try {
                 exRef.set(ExceptionMapper.toDocument(nextEx, dir)).await()
@@ -190,7 +203,7 @@ object RemoteSyncEngine {
             ?: DEFAULT_COUPLE_ZONE
         val payload = ActivityMapper.toDocument(next, dir, zoneId)
         val event = PendingPushEvent(
-            eventId = UUID.randomUUID().toString(),
+            eventId = AgendaNotice.COMPLETED.eventId(next),
             kind = "agenda",
             createdAtMs = nowMs
         )
@@ -209,7 +222,9 @@ object RemoteSyncEngine {
 
     suspend fun flushPendingPushEvents(context: Context): Boolean {
         if (!PushRelayClient.isConfigured()) return true
-        val pending = WidgetSnapshotStore.readPendingPushes(context)
+        val queued = WidgetSnapshotStore.readPendingPushes(context)
+        val unconfirmed = WidgetSnapshotStore.pendingWrites(context).map { it.operationId }.toSet()
+        val pending = queued.filterNot { it.eventId in unconfirmed }
         if (pending.isEmpty()) return true
         val app = getOrInitApp(context) ?: return false
         val user = FirebaseAuth.getInstance(app).currentUser ?: return false

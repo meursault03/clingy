@@ -125,4 +125,50 @@ class AgendaModelTest {
         assertEquals(1, (withEntry.todayState as TodayState.Content).occurrences.size)
         assertEquals(1, (withEntry.calendarState as CalendarState.Content).occurrences.size)
     }
+
+    @Test fun staleOccurrenceRetryOnlyDeletesSelectedDay() {
+        val day = screen.today
+        val draft = Draft("Run", date = day, repeat = RecurrenceRule(RecurrenceFrequency.DAILY))
+        model = AgendaModel(clock, Agenda().save(draft))
+        val initial = screen.agenda.occurrencesOn(day).single()
+        model.completeOccurrence(initial, true)
+        model.edit(Editor(initial.entry, initial, draft))
+        model.delete(EditScope.THIS_ONLY)
+        assertEquals(initial.target(), screen.conflict?.action?.target)
+        model.reapplyConflict()
+        assertNull(screen.conflict)
+        assertTrue(screen.agenda.occurrencesOn(day).isEmpty())
+        assertEquals(initial.entry.id, screen.agenda.occurrencesOn(day.plusDays(1)).single().entry.id)
+    }
+
+    @Test fun retryCannotTurnSingleDeletionIntoSeriesDeletion() {
+        val day = screen.today
+        val one = Entry(Draft("Walk", date = day), Participant.FIRST)
+        val series = one.copy(details = one.details.copy(repeat = RecurrenceRule(RecurrenceFrequency.DAILY)), revision = 2)
+        model = AgendaModel(clock, Agenda(listOf(series)))
+        model.edit(Editor(one, draft = one.details))
+        model.delete()
+        assertFalse(requireNotNull(screen.conflict).canRetry(screen.agenda))
+        model.reapplyConflict()
+        assertEquals(series, screen.agenda.find(one.id))
+        assertNotNull(screen.conflict)
+    }
+
+    @Test fun retryPreservesSingleEditAndReminderAfterConcurrentCompletion() {
+        val day = screen.today
+        val draft = Draft("Run", date = day, repeat = RecurrenceRule(RecurrenceFrequency.DAILY))
+        model = AgendaModel(clock, Agenda().save(draft))
+        val original = screen.agenda.occurrencesOn(day).single()
+        val edit = draft.copy(title = "Move", date = day.plusDays(2))
+        model.edit(Editor(original.entry, original, edit, 10))
+        model.completeOccurrence(original, true)
+        model.save(EditScope.THIS_ONLY)
+        assertEquals(edit, screen.editor?.draft)
+        model.reapplyConflict()
+        assertEquals(10, screen.activityReminders[original.entry.id])
+        assertEquals("Run", screen.agenda.find(original.entry.id)?.details?.title)
+        val updated = screen.agenda.findException(original.entry.id, day)
+        assertTrue(updated?.completed == true)
+        assertEquals(edit.copy(repeat = null), updated?.overrideDetails)
+    }
 }

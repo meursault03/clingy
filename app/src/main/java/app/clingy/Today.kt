@@ -29,6 +29,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
@@ -228,6 +229,7 @@ fun Today(
                 TabLabel(R.string.calendar, screen.tab == AppTab.CALENDAR, reducedMotion) { onOpenTab(AppTab.CALENDAR) }
                 TabLabel(R.string.us, screen.tab == AppTab.US, reducedMotion) { onOpenTab(AppTab.US) }
             }
+            Spacer(Modifier.width(10.dp))
             val desc = stringResource(R.string.add_activity)
             val fabInteraction = remember { MutableInteractionSource() }
             FilledIconButton(
@@ -445,12 +447,21 @@ internal fun FilterStrip(
                     .padding(horizontal = 16.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = label,
-                    color = if (isSelected) Ink else colors.onSurface,
-                    fontWeight = FontWeight.Bold,
-                    textDecoration = if (isSelected) TextDecoration.Underline else null
-                )
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = label,
+                        color = if (isSelected) Ink else colors.onSurface,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (isSelected) {
+                        Spacer(Modifier.height(2.dp))
+                        Box(
+                            Modifier
+                                .size(18.dp, 2.5.dp)
+                                .background(Ink, CircleShape)
+                        )
+                    }
+                }
             }
         }
     }
@@ -508,6 +519,7 @@ internal fun ActivityRow(
     val haptics = LocalHapticFeedback.current
 
     val isContinuation = displayedDay != null && item.date != null && item.date != displayedDay
+    val isOvernightStart = !isContinuation && item.end != null && item.endDate != null && item.endDate != item.date
     val startText = item.start?.toString().orEmpty()
     val endText = item.end?.let {
         if (item.endDate == null || item.endDate == item.date) it.toString()
@@ -516,10 +528,11 @@ internal fun ActivityRow(
     }
     val interval = when {
         isContinuation && endText != null -> stringResource(R.string.until_time, endText)
+        isOvernightStart -> startText
         endText != null && startText.isNotEmpty() -> stringResource(R.string.interval, startText, endText)
         else -> startText
     }
-    val stacked = large || endText != null || isContinuation
+    val stacked = large || (!isOvernightStart && endText != null) || isContinuation
 
     val checkScale by animateFloatAsState(
         targetValue = if (occurrence.completed) 1.0f else 0.94f,
@@ -539,10 +552,6 @@ internal fun ActivityRow(
                 .padding(vertical = 2.dp)
                 .clip(RoundedCornerShape(18.dp))
                 .background(if (shared) Honey else Color.Transparent)
-                .then(
-                    if (shared) Modifier.border(1.5.dp, Ink.copy(alpha = 0.22f), RoundedCornerShape(18.dp))
-                    else Modifier
-                )
                 .heightIn(min = 76.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -589,7 +598,25 @@ internal fun ActivityRow(
                     ) {
                         val metaParts = buildList {
                             add(item.participant.label(names))
-                            if (occurrence.isRecurring) add(stringResource(R.string.repeat_symbol))
+                            if (isOvernightStart) {
+                                add(
+                                    stringResource(
+                                        R.string.ends_on_time,
+                                        item.endDate.format(DateTimeFormatter.ofPattern("EEE")),
+                                        item.end.toString()
+                                    )
+                                )
+                            }
+                            if (occurrence.isRecurring) {
+                                val freqRes = when (occurrence.entry.details.repeat?.frequency) {
+                                    RecurrenceFrequency.DAILY -> R.string.repeat_daily
+                                    RecurrenceFrequency.WEEKLY -> R.string.repeat_weekly
+                                    RecurrenceFrequency.MONTHLY -> R.string.repeat_monthly
+                                    RecurrenceFrequency.YEARLY -> R.string.repeat_yearly
+                                    null -> R.string.repeat_symbol
+                                }
+                                add(stringResource(freqRes))
+                            }
                             if (hasReminder) add(stringResource(R.string.reminder_set_badge))
                         }
                         Text(
@@ -648,11 +675,28 @@ internal fun ActivityRow(
 
 @Composable
 private fun SofaScene(modifier: Modifier) {
-    Box(modifier) {
-        if (MaterialTheme.colorScheme.surface == Navy) {
-            Image(painterResource(R.drawable.sofa_ear_outline), null, Modifier.matchParentSize())
+    Box(modifier, contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxHeight().aspectRatio(1920f / 819f)) {
+            if (MaterialTheme.colorScheme.surface == Navy) {
+                Image(
+                    painter = painterResource(R.drawable.sofa_ear_outline),
+                    contentDescription = null,
+                    modifier = Modifier.matchParentSize(),
+                    contentScale = ContentScale.Fit
+                )
+            }
+            Image(
+                painter = painterResource(R.drawable.sofa),
+                contentDescription = null,
+                modifier = Modifier.matchParentSize(),
+                contentScale = ContentScale.Fit
+            )
+            Image(
+                painter = painterResource(R.drawable.sofa_whiskers),
+                contentDescription = null,
+                modifier = Modifier.matchParentSize(),
+                contentScale = ContentScale.Fit
+            )
         }
-        Image(painterResource(R.drawable.sofa), null, Modifier.matchParentSize())
-        Image(painterResource(R.drawable.sofa_whiskers), null, Modifier.matchParentSize())
     }
 }

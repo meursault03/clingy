@@ -190,7 +190,7 @@ service cloud.firestore {
         && validOptionalBool(data, 'notifyAffection')
         && validOptionalBool(data, 'hideLockScreenDetails')
         && (!('dailySummaryTime' in data)
-          || (data.dailySummaryTime is string && data.dailySummaryTime.matches('^[0-2][0-9]:[0-5][0-9]$')))
+          || (data.dailySummaryTime is string && data.dailySummaryTime.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$')))
         && (!('defaultReminderMinutes' in data)
           || data.defaultReminderMinutes == null
           || (data.defaultReminderMinutes is int
@@ -219,7 +219,8 @@ service cloud.firestore {
       allow read: if isAuthorized() && request.auth.uid == uid;
       allow create, update: if isAuthorized()
         && request.auth.uid == uid
-        && validPreferences(request.resource.data);
+        && validPreferences(request.resource.data)
+        && (resource == null || request.resource.data.keys().hasAll(resource.data.keys()));
       allow delete: if false;
     }
 
@@ -233,6 +234,7 @@ service cloud.firestore {
       allow update: if isAuthorized()
         && validActivity(request.resource.data)
         && resource.data.deletedAt == null
+        && (resource.data.get('repeat', null) == null || 'repeat' in request.resource.data)
         && request.resource.data.createdBy == resource.data.createdBy
         && request.resource.data.revision == resource.data.revision + 1;
       allow delete: if false;

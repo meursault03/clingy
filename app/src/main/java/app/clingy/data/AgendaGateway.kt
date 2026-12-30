@@ -6,6 +6,7 @@ import app.clingy.relationship.HomeSpace
 import app.clingy.schedule.Draft
 import app.clingy.schedule.EditScope
 import app.clingy.schedule.Entry
+import app.clingy.schedule.FailureReason
 import app.clingy.schedule.Occurrence
 import app.clingy.schedule.SpaceAccess
 import app.clingy.schedule.SyncConflict
@@ -42,13 +43,13 @@ interface AgendaGateway {
     suspend fun delete(base: Entry): WriteResult
 
     suspend fun setOccurrenceCompleted(occurrence: Occurrence, done: Boolean): WriteResult =
-        setCompleted(occurrence.entry, done)
+        if (occurrence.isRecurring) WriteResult.Failed(FailureReason.INVALID) else setCompleted(occurrence.entry, done)
 
     suspend fun updateOccurrence(occurrence: Occurrence, draft: Draft, scope: EditScope): WriteResult =
-        update(occurrence.entry, draft)
+        if (occurrence.isRecurring) WriteResult.Failed(FailureReason.INVALID) else update(occurrence.entry, draft)
 
     suspend fun deleteOccurrence(occurrence: Occurrence, scope: EditScope): WriteResult =
-        delete(occurrence.entry)
+        if (occurrence.isRecurring) WriteResult.Failed(FailureReason.INVALID) else delete(occurrence.entry)
 
     suspend fun updateNotificationPreferences(prefs: NotificationPreferences): Boolean = false
     suspend fun setActivityReminder(activityId: UUID, minutesBefore: Int?): Boolean = false
@@ -59,5 +60,6 @@ interface AgendaGateway {
     suspend fun refreshNow(): Boolean = false
     suspend fun signInWithGoogleIdToken(idToken: String): SpaceAccess
     suspend fun signOut()
+    suspend fun resolveConflict(operationId: String) {}
     fun close() {}
 }

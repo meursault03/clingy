@@ -109,10 +109,11 @@ fun nextDailySummaryTrigger(
 
 fun diffScheduledKeys(
     existingKeys: Set<String>,
-    desired: List<ScheduledReminder>
+    desired: List<ScheduledReminder>,
+    restoreAlarms: Boolean = false
 ): Pair<Set<String>, List<ScheduledReminder>> {
     val desiredKeys = desired.map { it.key }.toSet()
     val toCancel = existingKeys - desiredKeys
-    val toSchedule = desired.filter { it.key !in existingKeys }
+    val toSchedule = desired.filter { restoreAlarms || it.key !in existingKeys }
     return toCancel to toSchedule
 }

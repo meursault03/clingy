@@ -73,8 +73,8 @@ object ActivityMapper {
             "updatedAt" to entry.updatedAt.toEpochMilli(),
             "deletedAt" to entry.deletedAt?.toEpochMilli()
         )
-        entry.details.repeat?.normalized()?.let { rule ->
-            base["repeat"] = mapOf(
+        base["repeat"] = entry.details.repeat?.normalized()?.let { rule ->
+            mapOf(
                 "frequency" to rule.frequency.name,
                 "interval" to rule.interval,
                 "weekdays" to rule.weekdays.sorted().map { it.name },

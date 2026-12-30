@@ -75,6 +75,8 @@ import java.time.format.FormatStyle
 
 @Composable
 fun SettingsScreen(
+    theme: ThemeChoice = ThemeChoice.SYSTEM,
+    selectTheme: (ThemeChoice) -> Unit = {},
     screen: Screen,
     clock: Clock,
     focusNotifications: Boolean = false,
@@ -171,6 +173,9 @@ fun SettingsScreen(
             )
         }
 
+        Spacer(Modifier.height(18.dp))
+        SectionHeader(stringResource(R.string.theme_section))
+        ThemePicker(theme, selectTheme)
         Spacer(Modifier.height(18.dp))
         SectionHeader(stringResource(R.string.names_section))
         Spacer(Modifier.height(8.dp))
@@ -386,13 +391,10 @@ fun SettingsScreen(
             ) {
                 Text(stringResource(R.string.pref_daily_summary_time), fontWeight = FontWeight.SemiBold)
                 Text(
-                    String.format("%02d:%02d", prefs.dailySummaryTime.hour, prefs.dailySummaryTime.minute),
+                    String.format(java.util.Locale.US, "%02d:%02d", prefs.dailySummaryTime.hour, prefs.dailySummaryTime.minute),
                     style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum", fontWeight = FontWeight.Bold)
                 )
             }
-        }
-        PrefToggleRow(R.string.pref_affection, prefs.notifyAffection) {
-            onUpdateNotificationPreferences(prefs.copy(notifyAffection = it))
         }
         PrefToggleRow(R.string.pref_hide_lockscreen, prefs.hideLockScreenDetails) {
             onUpdateNotificationPreferences(prefs.copy(hideLockScreenDetails = it))

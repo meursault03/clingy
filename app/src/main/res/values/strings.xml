@@ -38,6 +38,7 @@
     <string name="repeat_symbol">↻</string>
     <string name="interval">%1$s – %2$s</string>
     <string name="until_time">Until %1$s</string>
+    <string name="ends_on_time">Ends %1$s, %2$s</string>
     <string name="continued_next_day">Continues %1$s</string>
     <string name="title_error">Enter a title of 1 to 160 characters.</string>
     <string name="start_error">Set a start time before adding an end.</string>
@@ -92,7 +93,14 @@
     <string name="sign_out">Sign out</string>
     <string name="sign_out_pending_warning">You have unsynced changes. Signing out clears local data and widgets on this device.</string>
     <string name="access_denied">This account does not have access to this space.</string>
-    <string name="conflict_title">Updated on the other device</string>
+    <string name="conflict_title">Change not saved</string>
+    <string name="conflict_activity">Activity</string>
+    <string name="conflict_done">Completed</string>
+    <string name="conflict_open">Open</string>
+    <string name="conflict_gone">Deleted</string>
+    <string name="conflict_skipped">Occurrence removed</string>
+    <string name="conflict_local">Your change · %1$s</string>
+    <string name="conflict_remote">Latest version · %1$s</string>
     <string name="conflict_updated">This activity changed while you were editing. Reapply your change or keep the latest version.</string>
     <string name="conflict_deleted">This activity was deleted on the other device. You can save your draft as a new activity or discard it.</string>
     <string name="reapply">Reapply</string>
@@ -201,4 +209,29 @@
         <item quantity="one">Every year</item>
         <item quantity="other">Every %1$d years</item>
     </plurals>
+    <plurals name="repeat_unit_days">
+        <item quantity="one">day</item>
+        <item quantity="other">days</item>
+    </plurals>
+    <plurals name="repeat_unit_weeks">
+        <item quantity="one">week</item>
+        <item quantity="other">weeks</item>
+    </plurals>
+    <plurals name="repeat_unit_months">
+        <item quantity="one">month</item>
+        <item quantity="other">months</item>
+    </plurals>
+    <plurals name="repeat_unit_years">
+        <item quantity="one">year</item>
+        <item quantity="other">years</item>
+    </plurals>
+    <string name="theme_section">Theme</string>
+    <string name="theme_light">Light</string>
+    <string name="theme_dark">Dark</string>
+    <string name="theme_system">System</string>
+    <string name="notice_created">New activity</string>
+    <string name="notice_completed">Activity completed</string>
+    <string name="notice_changed">Shared activity changed</string>
+    <string name="conflict_scope_changed">The original scope is no longer available. Keep latest to discard your change.</string>
+    <string name="edit_copy">Edit as new</string>
 </resources>

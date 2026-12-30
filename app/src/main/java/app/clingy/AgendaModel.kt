@@ -16,6 +16,7 @@ import java.time.ZoneId
 import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 enum class AppTab { TODAY, CALENDAR, US }
@@ -203,9 +204,12 @@ class AgendaModel(
         }
         viewModelScope.launch {
             gateway.lateConflicts.collect { conflict ->
-                val current = state.value
+                val current = state.first { it.conflict == null && !it.saving && it.editor == null }
                 val restoredEditor = when (val action = conflict.action) {
-                    is ConflictAction.SaveDraft -> Editor(action.base, null, action.draft, state.value.activityReminders[action.base.id])
+                    is ConflictAction.SaveDraft -> Editor(
+                        action.base, action.target?.resolve(current.agenda, action.base), action.draft,
+                        current.activityReminders[action.base.id]
+                    )
                     else -> current.editor
                 }
                 state.value = current.copy(
@@ -282,7 +286,11 @@ class AgendaModel(
     }
 
     fun edit(editor: Editor?) {
-        state.value = state.value.copy(editor = editor, saveError = false)
+        val current = state.value
+        val updated = if (editor != null && editor.original == null && current.editor == null && editor.reminderMinutes == null) {
+            editor.copy(reminderMinutes = current.notificationPreferences.defaultReminderMinutes)
+        } else editor
+        state.value = current.copy(editor = updated, saveError = false)
     }
 
     fun clearError() {
@@ -296,7 +304,7 @@ class AgendaModel(
             when (val result = gateway.setCompleted(latest, done)) {
                 is WriteResult.Applied -> state.value = state.value.copy(saveError = false)
                 is WriteResult.Conflict -> state.value = state.value.copy(
-                    conflict = SyncConflict(ConflictAction.SetCompleted(latest, done), result.latest, result.reason),
+                    conflict = SyncConflict(ConflictAction.SetCompleted(latest, done), result.latest, result.reason, result.operationId),
                     saveError = false
                 )
                 is WriteResult.Failed -> state.value = state.value.copy(saveError = true)
@@ -310,9 +318,9 @@ class AgendaModel(
                 is WriteResult.Applied -> state.value = state.value.copy(saveError = false)
                 is WriteResult.Conflict -> state.value = state.value.copy(
                     conflict = SyncConflict(
-                        ConflictAction.SetCompleted(occurrence.entry, done),
+                        ConflictAction.SetCompleted(occurrence.entry, done, occurrence.target()),
                         result.latest,
-                        result.reason
+                        result.reason, result.operationId
                     ),
                     saveError = false
                 )
@@ -363,9 +371,14 @@ class AgendaModel(
                 is WriteResult.Conflict -> state.value = state.value.copy(
                     editor = editor.copy(pendingScopeAction = null),
                     conflict = SyncConflict(
-                        ConflictAction.SaveDraft(editor.original ?: return@launch, editor.draft),
+                        ConflictAction.SaveDraft(
+                            editor.original ?: result.latest ?: Entry(editor.draft, Participant.FIRST),
+                            if (scope == EditScope.ENTIRE_SERIES) editor.occurrence?.seriesDraft(editor.draft) ?: editor.draft
+                            else editor.draft,
+                            editor.occurrence?.target(scope)
+                        ),
                         result.latest,
-                        result.reason
+                        result.reason, result.operationId
                     ),
                     saveError = false,
                     saving = false
@@ -415,11 +428,12 @@ class AgendaModel(
                 }
                 is WriteResult.Conflict -> {
                     if (result.reason == ConflictReason.DELETED) {
+                        result.operationId?.let { gateway.resolveConflict(it) }
                         state.value = state.value.copy(editor = null, conflict = null, saveError = false, saving = false)
                     } else {
                         state.value = state.value.copy(
                             editor = editor.copy(pendingScopeAction = null),
-                            conflict = SyncConflict(ConflictAction.DeleteEntry(original), result.latest, result.reason),
+                            conflict = SyncConflict(ConflictAction.DeleteEntry(original, editor.occurrence?.target(scope)), result.latest, result.reason, result.operationId),
                             saveError = false,
                             saving = false
                         )
@@ -477,47 +491,55 @@ class AgendaModel(
 
     fun reapplyConflict() {
         val conflict = state.value.conflict ?: return
+        if (state.value.saving || !conflict.canRetry(state.value.agenda)) return
+        state.value = state.value.copy(saving = true, saveError = false)
         viewModelScope.launch {
-            val result = when (val action = conflict.action) {
-                is ConflictAction.SaveDraft -> {
-                    val latest = conflict.latest
-                    if (latest != null && !latest.isDeleted) {
-                        gateway.update(latest, action.draft)
-                    } else {
-                        gateway.create(action.draft)
-                    }
+            val target = conflict.action.target
+            val latest = conflict.latest
+            val action = conflict.action
+            val result = when {
+                latest == null || latest.isDeleted -> {
+                    val draft = (action as ConflictAction.SaveDraft).draft
+                    gateway.create(if (target?.scope == EditScope.THIS_ONLY) draft.copy(repeat = null) else draft)
                 }
-                is ConflictAction.SetCompleted -> {
-                    val latest = conflict.latest
-                    if (latest != null && !latest.isDeleted) {
-                        gateway.setCompleted(latest, action.done)
-                    } else {
-                        state.value = state.value.copy(conflict = null)
+                target != null -> {
+                    val occurrence = target.resolve(state.value.agenda, latest)
+                    if (occurrence == null) {
+                        state.value = state.value.copy(saveError = true, saving = false)
                         return@launch
                     }
-                }
-                is ConflictAction.DeleteEntry -> {
-                    val latest = conflict.latest
-                    if (latest != null && !latest.isDeleted) {
-                        gateway.delete(latest)
-                    } else {
-                        state.value = state.value.copy(editor = null, conflict = null)
-                        return@launch
+                    when (action) {
+                        is ConflictAction.SaveDraft -> gateway.updateOccurrence(occurrence, action.draft, target.scope)
+                        is ConflictAction.SetCompleted -> gateway.setOccurrenceCompleted(occurrence, action.done)
+                        is ConflictAction.DeleteEntry -> gateway.deleteOccurrence(occurrence, target.scope)
                     }
+                }
+                else -> when (action) {
+                    is ConflictAction.SaveDraft -> gateway.update(latest, action.draft)
+                    is ConflictAction.SetCompleted -> gateway.setCompleted(latest, action.done)
+                    is ConflictAction.DeleteEntry -> gateway.delete(latest)
                 }
             }
+            if (result !is WriteResult.Failed && (result !is WriteResult.Conflict || result.operationId != null)) {
+                conflict.operationId?.let { gateway.resolveConflict(it) }
+            }
+            state.value = state.value.copy(saving = false)
             when (result) {
                 is WriteResult.Applied -> {
+                    val editor = state.value.editor
+                    if (action is ConflictAction.SaveDraft && editor?.original?.id == action.base.id) {
+                        gateway.setActivityReminder(result.entry.id, editor.reminderMinutes)
+                    }
                     val nextDate = (conflict.action as? ConflictAction.SaveDraft)?.draft?.date ?: state.value.date
                     state.value = state.value.copy(
                         date = nextDate,
-                        editor = null,
+                        editor = unrelatedEditor(conflict),
                         conflict = null,
                         saveError = false
                     )
                 }
                 is WriteResult.Conflict -> state.value = state.value.copy(
-                    conflict = conflict.copy(latest = result.latest, reason = result.reason),
+                    conflict = conflict.copy(latest = result.latest, reason = result.reason, operationId = result.operationId ?: conflict.operationId),
                     saveError = false
                 )
                 is WriteResult.Failed -> state.value = state.value.copy(saveError = true)
@@ -525,17 +547,30 @@ class AgendaModel(
         }
     }
 
+    fun editConflictCopy() {
+        val current = state.value
+        val conflict = current.conflict ?: return
+        val action = conflict.action as? ConflictAction.SaveDraft ?: return
+        if (current.saving) return
+        val copy = if (action.target?.scope == EditScope.THIS_ONLY) action.draft.copy(repeat = null) else action.draft
+        state.value = current.copy(
+            editor = Editor(null, draft = copy, reminderMinutes = current.editor?.reminderMinutes),
+            conflict = null,
+            saveError = false
+        )
+        conflict.operationId?.let { viewModelScope.launch { gateway.resolveConflict(it) } }
+    }
+
     fun dismissConflict() {
         val current = state.value
         val conflict = current.conflict ?: return
-        val nextEditor = when {
-            conflict.action !is ConflictAction.SaveDraft -> current.editor
-            conflict.latest != null && !conflict.latest.isDeleted ->
-                Editor(conflict.latest, null, conflict.latest.details, current.activityReminders[conflict.latest.id])
-            else -> null
-        }
-        state.value = current.copy(editor = nextEditor, conflict = null, saveError = false)
+        if (current.saving) return
+        conflict.operationId?.let { viewModelScope.launch { gateway.resolveConflict(it) } }
+        state.value = current.copy(editor = unrelatedEditor(conflict), conflict = null, saveError = false)
     }
+
+    private fun unrelatedEditor(conflict: SyncConflict): Editor? =
+        state.value.editor?.takeIf { it.original?.id != conflict.action.base.id }
 
     fun signInWithGoogleIdToken(idToken: String) {
         viewModelScope.launch {

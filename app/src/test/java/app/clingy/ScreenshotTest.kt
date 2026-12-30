@@ -152,7 +152,45 @@ class ScreenshotTest {
     }
 
     @Test
+    @Config(qualifiers = "w411dp-h891dp-night-xhdpi")
+    fun today_dark_xhdpi() {
+        val screen = sampleScreen(AppTab.TODAY)
+        composeRule.setContent {
+            ClingyTheme(darkTheme = true) {
+                Today(screen = screen, show = {}, edit = {}, complete = { _, _ -> }, clock = fixedClock)
+            }
+        }
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp-night-xxxhdpi")
+    fun today_dark_xxxhdpi() {
+        val screen = sampleScreen(AppTab.TODAY)
+        composeRule.setContent {
+            ClingyTheme(darkTheme = true) {
+                Today(screen = screen, show = {}, edit = {}, complete = { _, _ -> }, clock = fixedClock)
+            }
+        }
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
     fun today_fontScale200() {
+        val screen = sampleScreen(AppTab.TODAY)
+        composeRule.setContent {
+            WithFontScale(2.0f) {
+                ClingyTheme(darkTheme = false) {
+                    Today(screen = screen, show = {}, edit = {}, complete = { _, _ -> }, clock = fixedClock)
+                }
+            }
+        }
+        composeRule.onRoot().captureRoboImage()
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-xxhdpi")
+    fun today_small_fontScale200() {
         val screen = sampleScreen(AppTab.TODAY)
         composeRule.setContent {
             WithFontScale(2.0f) {

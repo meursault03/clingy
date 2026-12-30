@@ -41,7 +41,7 @@ echo "==> [full] Screenshot verification + Android Lint + Debug APK"
 echo "==> [full] Firestore rules tests"
 if command -v firebase >/dev/null 2>&1 && [[ -d firebase-tests/node_modules ]]; then
   NODE_BIN="$(command -v node)"
-  firebase emulators:exec --only firestore "$NODE_BIN --test firebase-tests/firestore.rules.test.mjs"
+  firebase emulators:exec --project demo-clingy --only firestore "$NODE_BIN --test firebase-tests/firestore.rules.test.mjs"
 else
   echo "Skipping Firestore rules tests (firebase CLI or firebase-tests/node_modules unavailable)."
 fi

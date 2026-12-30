@@ -6,8 +6,11 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
@@ -24,7 +27,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.clingy.data.requestGoogleIdToken
+import app.clingy.relationship.CoupleNames
+import app.clingy.schedule.ConflictAction
 import app.clingy.schedule.ConflictReason
+import app.clingy.schedule.EditScope
+import app.clingy.schedule.RecurrenceFrequency
 import app.clingy.schedule.SpaceAccess
 import app.clingy.schedule.SyncConflict
 import app.clingy.widget.EXTRA_OPEN_TAB
@@ -40,7 +47,7 @@ class MainActivity : ComponentActivity() {
         pendingTab = intent?.getStringExtra(EXTRA_OPEN_TAB)
         enableEdgeToEdge()
         setContent {
-            ClingyTheme {
+            DeviceTheme { theme, selectTheme ->
                 Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
                     val context = LocalContext.current
                     val clock = remember { Clock.systemDefaultZone() }
@@ -52,7 +59,7 @@ class MainActivity : ComponentActivity() {
                         model.openTabFromExternal(tab)
                         pendingTab = null
                     }
-                    AgendaContent(model, clock)
+                    AgendaContent(model, clock, theme, selectTheme)
                 }
             }
         }
@@ -66,7 +73,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun AgendaContent(model: AgendaModel, clock: Clock) {
+private fun AgendaContent(model: AgendaModel, clock: Clock, theme: ThemeChoice, selectTheme: (ThemeChoice) -> Unit) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -110,6 +117,8 @@ private fun AgendaContent(model: AgendaModel, clock: Clock) {
             val editor = screen.editor
             when {
                 screen.settingsOpen -> SettingsScreen(
+                    theme = theme,
+                    selectTheme = selectTheme,
                     screen = screen,
                     clock = clock,
                     focusNotifications = screen.settingsFocusNotifications,
@@ -150,7 +159,7 @@ private fun AgendaContent(model: AgendaModel, clock: Clock) {
                 )
             }
             screen.conflict?.let { conflict ->
-                ConflictDialog(conflict, model::reapplyConflict, model::dismissConflict)
+                ConflictDialog(conflict, screen, model::reapplyConflict, model::dismissConflict, model::editConflictCopy)
             }
         }
     }
@@ -164,15 +173,77 @@ private fun CenteredMessage(text: String) {
 }
 
 @Composable
-private fun ConflictDialog(conflict: SyncConflict, reapply: () -> Unit, dismiss: () -> Unit) {
+internal fun ConflictDialog(
+    conflict: SyncConflict,
+    screen: Screen,
+    reapply: () -> Unit,
+    dismiss: () -> Unit,
+    editCopy: () -> Unit
+) {
     val deleted = conflict.reason == ConflictReason.DELETED
-    val message = if (deleted) stringResource(R.string.conflict_deleted) else stringResource(R.string.conflict_updated)
-    val confirmLabel = if (deleted) stringResource(R.string.recreate) else stringResource(R.string.reapply)
+    val action = conflict.action
+    val target = action.target
+    val remote = conflict.latest
+    val occurrence = remote?.let { target?.resolve(screen.agenda, it) }
+    val canRetry = conflict.canRetry(screen.agenda)
+    val scope = when (target?.scope) {
+        EditScope.THIS_ONLY -> R.string.scope_this_only
+        EditScope.THIS_AND_FOLLOWING -> R.string.scope_this_and_following
+        else -> if (action.base.details.repeat != null) R.string.scope_entire_series else R.string.conflict_activity
+    }
+    val names = screen.home.names
+    val local = when (action) {
+        is ConflictAction.SaveDraft -> action.draft.summary(names)
+        is ConflictAction.DeleteEntry -> stringResource(R.string.delete)
+        is ConflictAction.SetCompleted -> stringResource(if (action.done) R.string.conflict_done else R.string.conflict_open)
+    }
+    val latest = when {
+        deleted -> stringResource(R.string.conflict_gone)
+        target != null && (occurrence == null || occurrence.exception?.skipped == true) -> stringResource(R.string.conflict_skipped)
+        else -> (occurrence?.effectiveDetails ?: remote?.details)?.summary(names).orEmpty() + " · " +
+            stringResource(if (occurrence?.completed ?: (remote?.completed == true)) R.string.conflict_done else R.string.conflict_open)
+    }
+    val message = listOfNotNull(
+        stringResource(scope) + (target?.let { " · ${it.date}" } ?: ""),
+        stringResource(R.string.conflict_local, local),
+        stringResource(R.string.conflict_remote, latest),
+        if (!deleted && !canRetry) stringResource(R.string.conflict_scope_changed) else null,
+        if (screen.saveError) stringResource(R.string.save_failed) else null
+    ).joinToString("\n\n")
     AlertDialog(
-        onDismissRequest = dismiss,
+        onDismissRequest = {},
         title = { Text(stringResource(R.string.conflict_title)) },
-        text = { Text(message) },
-        confirmButton = { TextButton(onClick = reapply) { Text(confirmLabel) } },
-        dismissButton = { TextButton(onClick = dismiss) { Text(stringResource(R.string.keep_latest)) } }
+        text = { Text(message, Modifier.verticalScroll(rememberScrollState())) },
+        confirmButton = {
+            if (canRetry) TextButton(onClick = reapply, enabled = !screen.saving) {
+                val label = when {
+                    deleted -> R.string.recreate
+                    action is ConflictAction.DeleteEntry -> R.string.delete
+                    else -> R.string.reapply
+                }
+                val isDestructive = !deleted && action is ConflictAction.DeleteEntry
+                Text(
+                    text = stringResource(label),
+                    color = if (isDestructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                )
+            } else if (action is ConflictAction.SaveDraft) {
+                TextButton(onClick = editCopy, enabled = !screen.saving) { Text(stringResource(R.string.edit_copy)) }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = dismiss, enabled = !screen.saving) { Text(stringResource(R.string.keep_latest)) }
+        }
     )
+}
+
+@Composable
+private fun app.clingy.schedule.Draft.summary(names: CoupleNames): String {
+    val freqLabel = when (repeat?.frequency) {
+        RecurrenceFrequency.DAILY -> stringResource(R.string.repeat_daily)
+        RecurrenceFrequency.WEEKLY -> stringResource(R.string.repeat_weekly)
+        RecurrenceFrequency.MONTHLY -> stringResource(R.string.repeat_monthly)
+        RecurrenceFrequency.YEARLY -> stringResource(R.string.repeat_yearly)
+        null -> null
+    }
+    return listOfNotNull(title, date, start, endDate, end, participant.label(names), freqLabel).joinToString(" · ")
 }

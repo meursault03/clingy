@@ -37,6 +37,15 @@ object SyncScheduler {
         )
     }
 
+    fun enqueueIncomingSync(context: Context, eventId: String) {
+        val request = OneTimeWorkRequestBuilder<WidgetReconcileWorker>()
+            .setInputData(androidx.work.workDataOf("eventId" to eventId))
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .addTag("incoming_sync")
+            .build()
+        WorkManager.getInstance(context).enqueueUniqueWork("incoming_$eventId", ExistingWorkPolicy.KEEP, request)
+    }
+
     fun enqueuePushFlush(context: Context) {
         if (!PushRelayClient.isConfigured()) return
         val constraints = Constraints.Builder()
@@ -55,6 +64,7 @@ object SyncScheduler {
 
     fun cancelAll(context: Context) {
         val wm = WorkManager.getInstance(context)
+        wm.cancelAllWorkByTag("incoming_sync")
         wm.cancelUniqueWork(PERIODIC_RECONCILE_WORK)
         wm.cancelUniqueWork(PUSH_FLUSH_WORK)
     }
@@ -65,7 +75,9 @@ class WidgetReconcileWorker(
     params: WorkerParameters
 ) : CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result {
-        val ok = RemoteSyncEngine.pullAndRefreshWidgets(applicationContext, preferServer = true)
+        val eventId = inputData.getString("eventId")
+        if (eventId != null) WidgetSnapshotStore.recordPushReceived(applicationContext, System.currentTimeMillis())
+        val ok = RemoteSyncEngine.pullAndRefreshWidgets(applicationContext, preferServer = true, eventId = eventId)
         return if (ok) Result.success() else Result.retry()
     }
 }
@@ -95,7 +107,7 @@ class SyncBootReceiver : BroadcastReceiver() {
             val appContext = context.applicationContext
             CoroutineScope(Dispatchers.IO).launch {
                 try {
-                    ReminderScheduler.reconcileFromSnapshot(appContext)
+                    ReminderScheduler.reconcileFromSnapshot(appContext, restoreAlarms = true)
                     WidgetUpdater.updateAll(appContext)
                 } finally {
                     pending.finish()

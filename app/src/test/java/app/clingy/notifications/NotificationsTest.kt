@@ -74,6 +74,9 @@ class NotificationsTest {
         val (toCancel, toSchedule) = diffScheduledKeys(setOf(oldKey), desired)
         assertEquals(setOf(oldKey), toCancel)
         assertEquals(1, toSchedule.size)
+        val retained = setOf(desired.single().key)
+        assertTrue(diffScheduledKeys(retained, desired).second.isEmpty())
+        assertEquals(desired, diffScheduledKeys(retained, desired, restoreAlarms = true).second)
     }
 
     @Test fun nextDailySummaryRespectsCoupleTimeZone() {
@@ -95,5 +98,24 @@ class NotificationsTest {
             now
         )
         assertEquals(Instant.parse("2030-03-05T09:30:00Z"), nextDay)
+    }
+
+    @Test fun noticesRequireMatchingConfirmedRevisionAndExplicitPreference() {
+        val agenda = Agenda().save(Draft("Trip", Participant.TOGETHER))
+        val entry = agenda.entries.single()
+        val off = NotificationPreferences(notifyTogetherEdit = false)
+        val create = AgendaNotice.CREATED.eventId(entry)
+        assertNull(agenda.noticeFor(create, off))
+        assertEquals(AgendaNotice.CREATED, agenda.noticeFor(create, off.copy(notifyCreate = true)))
+        val edited = entry.copy(revision = 2, completed = true)
+        val latest = Agenda(listOf(edited))
+        val complete = AgendaNotice.COMPLETED.eventId(edited)
+        val shared = AgendaNotice.SHARED_EDIT.eventId(edited)
+        assertNull(latest.noticeFor(create, off.copy(notifyCreate = true)))
+        assertNull(latest.noticeFor(complete, off.copy(notifyTogetherEdit = true)))
+        assertEquals(AgendaNotice.COMPLETED, latest.noticeFor(complete, off.copy(notifyComplete = true)))
+        assertEquals(AgendaNotice.SHARED_EDIT, latest.noticeFor(shared, off.copy(notifyTogetherEdit = true)))
+        val pending = Agenda(listOf(edited.copy(pending = true)))
+        assertNull(pending.noticeFor(complete, off.copy(notifyComplete = true)))
     }
 }

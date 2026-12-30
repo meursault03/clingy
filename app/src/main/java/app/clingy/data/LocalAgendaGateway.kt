@@ -17,6 +17,7 @@ import app.clingy.schedule.SyncConflict
 import app.clingy.schedule.SyncSnapshot
 import app.clingy.schedule.WriteResult
 import app.clingy.schedule.conflictReasonFor
+import app.clingy.schedule.staleOccurrence
 import java.time.Clock
 import java.time.LocalDate
 import java.time.ZoneId
@@ -114,6 +115,7 @@ class LocalAgendaGateway(
             return setCompleted(occurrence.entry, done)
         }
         val current = state.value.agenda
+        current.staleOccurrence(occurrence)?.let { return it }
         val latest = current.find(occurrence.entry.id)
         if (latest == null || latest.isDeleted) {
             return WriteResult.Conflict(latest, conflictReasonFor(latest))
@@ -125,10 +127,12 @@ class LocalAgendaGateway(
     }
 
     override suspend fun updateOccurrence(occurrence: Occurrence, draft: Draft, scope: EditScope): WriteResult {
+        if (occurrence.isRecurring && occurrence.originalDate == null) return WriteResult.Failed(FailureReason.INVALID)
         if (!occurrence.isRecurring || occurrence.originalDate == null || scope == EditScope.ENTIRE_SERIES) {
-            return update(occurrence.entry, draft)
+            return update(occurrence.entry, occurrence.seriesDraft(draft))
         }
         val current = state.value.agenda
+        current.staleOccurrence(occurrence)?.let { return it }
         val latest = current.find(occurrence.entry.id)
         if (latest == null || latest.isDeleted) {
             return WriteResult.Conflict(latest, conflictReasonFor(latest))
@@ -176,10 +180,12 @@ class LocalAgendaGateway(
     }
 
     override suspend fun deleteOccurrence(occurrence: Occurrence, scope: EditScope): WriteResult {
+        if (occurrence.isRecurring && occurrence.originalDate == null) return WriteResult.Failed(FailureReason.INVALID)
         if (!occurrence.isRecurring || occurrence.originalDate == null || scope == EditScope.ENTIRE_SERIES) {
             return delete(occurrence.entry)
         }
         val current = state.value.agenda
+        current.staleOccurrence(occurrence)?.let { return it }
         val latest = current.find(occurrence.entry.id)
         if (latest == null || latest.isDeleted) {
             return WriteResult.Conflict(latest, conflictReasonFor(latest))

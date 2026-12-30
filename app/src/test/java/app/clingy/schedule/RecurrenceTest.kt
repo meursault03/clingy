@@ -187,4 +187,22 @@ class RecurrenceTest {
             Draft("Bad until", date = day, repeat = RecurrenceRule(RecurrenceFrequency.DAILY, 1, until = day.minusDays(1))).issue
         )
     }
+
+    @Test fun lateSplitKeepsHistoryAndDoesNotDuplicateStoredOverrides() {
+        val start = LocalDate.of(2030, 1, 1)
+        val day = start.plusDays(5000)
+        val draft = Draft("Run", date = start, repeat = RecurrenceRule(RecurrenceFrequency.DAILY))
+        val agenda = Agenda().save(draft, at = at)
+        val occurrence = agenda.occurrencesOn(day).single()
+        val edited = occurrence.effectiveDetails.copy(title = "Walk", repeat = draft.repeat)
+        assertEquals(draft.copy(title = "Walk"), occurrence.seriesDraft(edited))
+        val ex = SeriesException(occurrence.entry.id, day.plusDays(1),
+            overrideDetails = occurrence.effectiveDetails.copy(date = day.plusDays(3)))
+        val plan = agenda.upsertException(ex).splitSeries(occurrence.entry, day, edited, Participant.FIRST, at)
+        val original = requireNotNull(plan.truncatedOriginal)
+        assertEquals(day.minusDays(1), original.details.repeat?.until)
+        val stored = Agenda(listOf(original, plan.successor), listOf(ex) + plan.migratedExceptions)
+        assertEquals(2, stored.occurrencesOn(day.plusDays(3)).size)
+        assertTrue(Agenda(listOf(original), listOf(ex)).occurrencesOn(day.plusDays(3)).isEmpty())
+    }
 }
