@@ -24,12 +24,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,7 +36,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -65,9 +62,9 @@ fun UsScreen(
     onUpdateSinceDate: (LocalDate?) -> Unit,
     onRefreshNow: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenNotifications: () -> Unit = onOpenSettings,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
     val reducedMotion = rememberReducedMotion()
     val large = LocalDensity.current.fontScale > 1.3f
@@ -76,7 +73,7 @@ fun UsScreen(
     val dateFormat = remember { DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM) }
     var dateError by remember { mutableStateOf(false) }
     var hugFeedback by remember { mutableStateOf(false) }
-    var showDateSheet by remember { mutableStateOf(false) }
+    var showDatePicker by remember { mutableStateOf(false) }
 
     val selfLabel = home.names.self ?: stringResource(R.string.first)
     val partnerLabel = home.names.partner ?: stringResource(R.string.second)
@@ -87,6 +84,12 @@ fun UsScreen(
         stringResource(R.string.widget_updated_at, time)
     } ?: stringResource(R.string.sync_never)
 
+    val notifSummary = if (screen.notificationPreferences.remindersEnabled) {
+        stringResource(R.string.notifications_summary_on, reminderOffsetLabel(screen.notificationPreferences.defaultReminderMinutes))
+    } else {
+        stringResource(R.string.notifications_summary_off)
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -94,16 +97,17 @@ fun UsScreen(
             .padding(horizontal = 10.dp)
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp),
+            modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
                 text = stringResource(R.string.us),
                 modifier = Modifier.weight(1f).semantics { heading() },
-                fontSize = if (large) 30.sp else 38.sp,
-                lineHeight = if (large) 34.sp else 42.sp,
+                fontFamily = DisplayFont,
+                fontSize = if (large) 28.sp else 36.sp,
+                lineHeight = if (large) 32.sp else 40.sp,
                 letterSpacing = (-0.02).em,
-                fontWeight = FontWeight.Black
+                fontWeight = FontWeight.ExtraBold
             )
             val settingsDesc = stringResource(R.string.settings)
             IconButton(
@@ -114,31 +118,33 @@ fun UsScreen(
             }
         }
 
+        // Option A hero: counter + names + DuoScene carry primary visual weight.
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(28.dp))
                 .background(Honey)
-                .padding(20.dp)
+                .padding(horizontal = 20.dp, vertical = 22.dp)
         ) {
             val stacked = maxWidth < 310.dp || large
             val counterBlock: @Composable (Modifier) -> Unit = { m ->
                 Column(
-                    modifier = m.clickable { showDateSheet = true },
+                    modifier = m.clickable { showDatePicker = true }.heightIn(min = 48.dp),
                     verticalArrangement = Arrangement.Center
                 ) {
                     if (days == null) {
                         Text(
                             text = stringResource(R.string.set_our_date),
                             color = Ink,
+                            fontFamily = DisplayFont,
                             fontSize = 24.sp,
                             lineHeight = 28.sp,
-                            fontWeight = FontWeight.Black
+                            fontWeight = FontWeight.ExtraBold
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
                             text = stringResource(R.string.set_our_date_hint),
-                            color = Ink.copy(alpha = 0.72f),
+                            color = Ink.copy(alpha = 0.78f),
                             style = MaterialTheme.typography.bodySmall
                         )
                     } else {
@@ -157,11 +163,12 @@ fun UsScreen(
                             Text(
                                 text = value.toString(),
                                 color = Ink,
-                                fontSize = if (large) 42.sp else 54.sp,
-                                lineHeight = if (large) 44.sp else 56.sp,
+                                fontFamily = DisplayFont,
+                                fontSize = if (large) 44.sp else 58.sp,
+                                lineHeight = if (large) 46.sp else 60.sp,
                                 letterSpacing = (-0.03).em,
-                                fontWeight = FontWeight.Black,
-                                style = MaterialTheme.typography.displayMedium.copy(fontFeatureSettings = "tnum")
+                                fontWeight = FontWeight.ExtraBold,
+                                style = MaterialTheme.typography.displayLarge.copy(fontFeatureSettings = "tnum")
                             )
                         }
                         Text(
@@ -171,14 +178,20 @@ fun UsScreen(
                             fontWeight = FontWeight.Bold
                         )
                         home.sinceDate?.let { start ->
-                            Spacer(Modifier.height(6.dp))
+                            Spacer(Modifier.height(4.dp))
                             Text(
                                 text = stringResource(R.string.since_date_label, start.format(dateFormat)),
-                                color = Ink.copy(alpha = 0.72f),
+                                color = Ink.copy(alpha = 0.75f),
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }
                     }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = coupleLabel,
+                        color = Ink.copy(alpha = 0.88f),
+                        style = MaterialTheme.typography.labelLarge
+                    )
                 }
             }
 
@@ -186,11 +199,11 @@ fun UsScreen(
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     counterBlock(Modifier.fillMaxWidth())
                     DuoScene(
-                        modifier = Modifier.width(164.dp),
+                        modifier = Modifier.width(172.dp),
                         onHug = { hugFeedback = true }
                     )
                 }
@@ -202,7 +215,7 @@ fun UsScreen(
                     counterBlock(Modifier.weight(1f))
                     Spacer(Modifier.width(12.dp))
                     DuoScene(
-                        modifier = Modifier.width(156.dp),
+                        modifier = Modifier.width(164.dp),
                         onHug = { hugFeedback = true }
                     )
                 }
@@ -231,79 +244,56 @@ fun UsScreen(
             )
         }
 
+        if (screen.homeSaveError) {
+            Text(
+                text = stringResource(R.string.save_failed),
+                modifier = Modifier
+                    .padding(horizontal = 4.dp, vertical = 6.dp)
+                    .semantics { liveRegion = LiveRegionMode.Polite },
+                color = colors.error,
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+
         Spacer(Modifier.height(20.dp))
 
+        // Option A: two focused rows; full editing remains inside counter tap & top-right Settings gear.
         UsRow(
-            title = stringResource(R.string.names_section),
-            subtitle = coupleLabel,
-            actionLabel = stringResource(R.string.edit_action),
-            onClick = onOpenSettings
+            title = stringResource(R.string.notifications_section),
+            subtitle = notifSummary,
+            actionLabel = "›",
+            onClick = onOpenNotifications
         )
         HorizontalDivider(color = colors.outline.copy(alpha = 0.3f))
 
         UsRow(
-            title = stringResource(R.string.our_date),
-            subtitle = home.sinceDate?.format(dateFormat) ?: stringResource(R.string.set_our_date),
-            actionLabel = stringResource(R.string.edit_action),
-            onClick = { showDateSheet = true }
-        )
-        HorizontalDivider(color = colors.outline.copy(alpha = 0.3f))
-
-        UsRow(
-            title = stringResource(R.string.widgets_and_sync),
-            subtitle = lastSyncText,
+            title = stringResource(R.string.sync_status_title),
+            subtitle = if (screen.offline) stringResource(R.string.diag_offline) else lastSyncText,
             actionLabel = stringResource(R.string.refresh),
             onClick = onRefreshNow
         )
         HorizontalDivider(color = colors.outline.copy(alpha = 0.3f))
-
-        UsRow(
-            title = stringResource(R.string.settings),
-            subtitle = stringResource(R.string.settings_summary),
-            actionLabel = "›",
-            onClick = onOpenSettings
-        )
-        HorizontalDivider(color = colors.outline.copy(alpha = 0.3f))
     }
 
-    if (showDateSheet) {
-        AlertDialog(
-            onDismissRequest = { showDateSheet = false },
-            title = { Text(stringResource(R.string.our_date)) },
-            text = {
-                Text(
-                    home.sinceDate?.format(dateFormat) ?: stringResource(R.string.set_our_date_hint)
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    showDateSheet = false
-                    pickDate(context, home.sinceDate ?: screen.today) { picked ->
-                        if (validateSinceDate(picked, clock, home.zoneId) == DateIssue.FUTURE) {
-                            dateError = true
-                        } else {
-                            dateError = false
-                            onUpdateSinceDate(picked)
-                        }
-                    }
-                }) {
-                    Text(stringResource(R.string.choose_date))
+    if (showDatePicker) {
+        ClingyDatePickerDialog(
+            initialDate = home.sinceDate ?: screen.today,
+            maxDate = screen.today,
+            onDismiss = { showDatePicker = false },
+            onClear = if (home.sinceDate != null) {
+                {
+                    showDatePicker = false
+                    dateError = false
+                    onUpdateSinceDate(null)
                 }
-            },
-            dismissButton = {
-                Row {
-                    if (home.sinceDate != null) {
-                        TextButton(onClick = {
-                            showDateSheet = false
-                            dateError = false
-                            onUpdateSinceDate(null)
-                        }) {
-                            Text(stringResource(R.string.clear_date), color = colors.error)
-                        }
-                    }
-                    TextButton(onClick = { showDateSheet = false }) {
-                        Text(stringResource(R.string.close))
-                    }
+            } else null,
+            onSelect = { picked ->
+                showDatePicker = false
+                if (validateSinceDate(picked, clock, home.zoneId) == DateIssue.FUTURE) {
+                    dateError = true
+                } else {
+                    dateError = false
+                    onUpdateSinceDate(picked)
                 }
             }
         )

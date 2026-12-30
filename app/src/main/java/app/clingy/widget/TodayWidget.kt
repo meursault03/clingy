@@ -270,6 +270,8 @@ private fun ExpandedItemRow(context: Context, item: WidgetItem, snapshot: Widget
                     actionRunCallback<ToggleWidgetActivityAction>(
                         actionParametersOf(
                             ACTIVITY_ID_KEY to item.id.toString(),
+                            ORIGINAL_DATE_KEY to (item.originalDate?.toString().orEmpty()),
+                            IS_RECURRING_KEY to item.isRecurring,
                             TARGET_DONE_KEY to !item.completed
                         )
                     )

@@ -1,9 +1,12 @@
 package app.clingy.data
 
+import app.clingy.notifications.NotificationPreferences
 import app.clingy.relationship.CoupleNames
 import app.clingy.relationship.HomeSpace
 import app.clingy.schedule.Draft
+import app.clingy.schedule.EditScope
 import app.clingy.schedule.Entry
+import app.clingy.schedule.Occurrence
 import app.clingy.schedule.SpaceAccess
 import app.clingy.schedule.SyncConflict
 import app.clingy.schedule.SyncSnapshot
@@ -11,6 +14,8 @@ import app.clingy.schedule.WriteResult
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.util.UUID
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -28,11 +33,26 @@ interface AgendaGateway {
     val lateConflicts: SharedFlow<SyncConflict>
     val home: StateFlow<HomeSpace>
     val diagnostics: StateFlow<SyncDiagnostics>
+    val notificationPreferences: StateFlow<NotificationPreferences>
+    val activityReminders: StateFlow<Map<UUID, Int>>
 
     suspend fun create(draft: Draft): WriteResult
     suspend fun update(base: Entry, draft: Draft): WriteResult
     suspend fun setCompleted(base: Entry, done: Boolean): WriteResult
     suspend fun delete(base: Entry): WriteResult
+
+    suspend fun setOccurrenceCompleted(occurrence: Occurrence, done: Boolean): WriteResult =
+        setCompleted(occurrence.entry, done)
+
+    suspend fun updateOccurrence(occurrence: Occurrence, draft: Draft, scope: EditScope): WriteResult =
+        update(occurrence.entry, draft)
+
+    suspend fun deleteOccurrence(occurrence: Occurrence, scope: EditScope): WriteResult =
+        delete(occurrence.entry)
+
+    suspend fun updateNotificationPreferences(prefs: NotificationPreferences): Boolean = false
+    suspend fun setActivityReminder(activityId: UUID, minutesBefore: Int?): Boolean = false
+
     suspend fun updateSinceDate(date: LocalDate?): Boolean = false
     suspend fun updateZoneId(zoneId: ZoneId): Boolean = false
     suspend fun updateNames(names: CoupleNames): Boolean = false

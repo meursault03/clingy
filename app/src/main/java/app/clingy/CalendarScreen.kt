@@ -1,7 +1,6 @@
 package app.clingy
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -11,8 +10,6 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,19 +21,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,17 +45,14 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
-import app.clingy.relationship.CoupleNames
 import app.clingy.schedule.AgendaFilter
 import app.clingy.schedule.CalendarDayCell
 import app.clingy.schedule.Draft
-import app.clingy.schedule.Entry
+import app.clingy.schedule.Occurrence
 import app.clingy.schedule.buildMonthGrid
-import app.clingy.schedule.filtered
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.YearMonth
@@ -78,7 +68,8 @@ fun CalendarScreen(
     onChangeMonth: (YearMonth) -> Unit,
     onChangeFilter: (AgendaFilter) -> Unit,
     onEdit: (Editor) -> Unit,
-    onCompleteWithUndo: (Entry, Boolean) -> Unit,
+    onCompleteWithUndo: (Occurrence, Boolean) -> Unit,
+    onRefreshNow: () -> Unit,
     onOpenAnytime: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -87,14 +78,12 @@ fun CalendarScreen(
     val large = LocalDensity.current.fontScale > 1.3f
     val locale = remember { Locale.getDefault() }
     val firstDayOfWeek: DayOfWeek = remember(locale) { WeekFields.of(locale).firstDayOfWeek }
-    val selectedDate = screen.date ?: screen.today
+    val selectedDate = screen.calendarDate
     val month = screen.calendarMonth
     val grid = remember(month, screen.agenda, screen.filter, firstDayOfWeek) {
         buildMonthGrid(month, screen.agenda, screen.filter, firstDayOfWeek)
     }
-    val dayEntries = remember(selectedDate, screen.agenda, screen.filter) {
-        screen.agenda.filtered(screen.filter).on(selectedDate)
-    }
+    val calendarState = screen.calendarState
     val monthTitle = remember(month, locale) {
         month.format(DateTimeFormatter.ofPattern("MMMM yyyy", locale))
             .replaceFirstChar { if (it.isLowerCase()) it.titlecase(locale) else it.toString() }
@@ -108,16 +97,17 @@ fun CalendarScreen(
     LazyColumn(modifier = modifier.fillMaxSize()) {
         item {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 14.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = stringResource(R.string.calendar),
                     modifier = Modifier.weight(1f).semantics { heading() },
-                    fontSize = if (large) 30.sp else 38.sp,
-                    lineHeight = if (large) 34.sp else 42.sp,
+                    fontFamily = DisplayFont,
+                    fontSize = if (large) 28.sp else 36.sp,
+                    lineHeight = if (large) 32.sp else 40.sp,
                     letterSpacing = (-0.02).em,
-                    fontWeight = FontWeight.Black
+                    fontWeight = FontWeight.ExtraBold
                 )
                 if (showReturnToday) {
                     TextButton(onClick = {
@@ -148,8 +138,9 @@ fun CalendarScreen(
                 Text(
                     text = monthTitle,
                     modifier = Modifier.weight(1f).semantics { heading() },
+                    fontFamily = DisplayFont,
                     fontSize = 22.sp,
-                    fontWeight = FontWeight.ExtraBold,
+                    fontWeight = FontWeight.Bold,
                     letterSpacing = (-0.01).em
                 )
                 val prevDesc = stringResource(R.string.previous_month)
@@ -225,108 +216,79 @@ fun CalendarScreen(
                     }
                 }
             }
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(12.dp))
             HorizontalDivider(Modifier.padding(horizontal = 10.dp), color = colors.outline.copy(alpha = 0.25f))
         }
 
         item {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 14.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = fullDayTitle,
                     modifier = Modifier.weight(1f).semantics { heading() },
+                    fontFamily = DisplayFont,
                     fontSize = 20.sp,
-                    fontWeight = FontWeight.ExtraBold
+                    fontWeight = FontWeight.Bold
                 )
                 if (screen.agenda.anytime.isNotEmpty()) {
                     TextButton(onClick = onOpenAnytime) {
-                        Text(stringResource(R.string.anytime))
+                        Text(stringResource(R.string.anytime), fontWeight = FontWeight.Bold)
                     }
                 }
             }
         }
 
-        if (dayEntries.isEmpty()) {
-            item {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
+        when (calendarState) {
+            CalendarState.Loading -> item {
+                AgendaStatusBox {
+                    Text(stringResource(R.string.loading), color = colors.onSurfaceVariant)
+                }
+            }
+            CalendarState.OfflineNoCache -> item {
+                AgendaStatusBox {
+                    Text(stringResource(R.string.connect_to_load), color = colors.onSurfaceVariant, fontWeight = FontWeight.SemiBold)
+                    TextButton(onClick = onRefreshNow) { Text(stringResource(R.string.retry), fontWeight = FontWeight.Bold) }
+                }
+            }
+            CalendarState.Error -> item {
+                AgendaStatusBox {
+                    Text(stringResource(R.string.load_error), color = colors.error, fontWeight = FontWeight.SemiBold)
+                    TextButton(onClick = onRefreshNow) { Text(stringResource(R.string.retry), fontWeight = FontWeight.Bold) }
+                }
+            }
+            CalendarState.Empty -> item {
+                AgendaStatusBox {
                     Text(stringResource(R.string.empty), color = colors.onSurfaceVariant)
-                    TextButton(onClick = { onEdit(Editor(null, Draft(date = selectedDate))) }) {
-                        Text(stringResource(R.string.add_activity))
+                    TextButton(onClick = { onEdit(Editor(null, null, Draft(date = selectedDate))) }) {
+                        Text(stringResource(R.string.add_activity), fontWeight = FontWeight.Bold)
                     }
                 }
             }
-        }
-
-        items(dayEntries, key = { it.id }) { entry ->
-            ActivityRow(
-                entry = entry,
-                names = screen.home.names,
-                edit = { onEdit(Editor(entry, entry.details)) },
-                toggle = { done -> onCompleteWithUndo(entry, done) },
-                modifier = Modifier.animateItem()
-            )
-        }
-
-        item { Spacer(Modifier.height(24.dp)) }
-    }
-}
-
-@Composable
-private fun FilterStrip(
-    active: AgendaFilter,
-    names: CoupleNames,
-    onSelect: (AgendaFilter) -> Unit,
-    reducedMotion: Boolean
-) {
-    val colors = MaterialTheme.colorScheme
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 10.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        val options = listOf(
-            AgendaFilter.ALL to stringResource(R.string.filter_all),
-            AgendaFilter.FIRST to (names.self ?: stringResource(R.string.first)),
-            AgendaFilter.SECOND to (names.partner ?: stringResource(R.string.second))
-        )
-        options.forEach { (filter, label) ->
-            val isSelected = active == filter
-            val bg by animateColorAsState(
-                targetValue = if (isSelected) Honey else colors.outline.copy(alpha = 0.14f),
-                animationSpec = if (reducedMotion) tween(0) else tween(160),
-                label = "filterBg"
-            )
-            val interaction = remember { MutableInteractionSource() }
-            Box(
-                modifier = Modifier
-                    .pressScale(interaction, reducedMotion = reducedMotion)
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(bg)
-                    .clickable(
-                        interactionSource = interaction,
-                        indication = null,
-                        role = Role.Tab
-                    ) { onSelect(filter) }
-                    .semantics { selected = isSelected }
-                    .heightIn(min = 48.dp)
-                    .padding(horizontal = 16.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = label,
-                    color = if (isSelected) Ink else colors.onSurface,
-                    fontWeight = FontWeight.Bold,
-                    textDecoration = if (isSelected) TextDecoration.Underline else null
+            is CalendarState.Content -> items(calendarState.occurrences, key = { it.stableKey }) { occ ->
+                ActivityRow(
+                    occurrence = occ,
+                    displayedDay = selectedDate,
+                    names = screen.home.names,
+                    hasReminder = screen.activityReminders.containsKey(occ.entry.id),
+                    edit = {
+                        onEdit(
+                            Editor(
+                                original = occ.entry,
+                                occurrence = occ,
+                                draft = occ.effectiveDetails.copy(repeat = occ.entry.details.repeat),
+                                reminderMinutes = screen.activityReminders[occ.entry.id]
+                            )
+                        )
+                    },
+                    toggle = { done -> onCompleteWithUndo(occ, done) },
+                    modifier = Modifier.animateItem()
                 )
             }
         }
+
+        item { Spacer(Modifier.height(24.dp)) }
     }
 }
 
@@ -340,10 +302,7 @@ private fun DayCell(
     modifier: Modifier = Modifier
 ) {
     val colors = MaterialTheme.colorScheme
-    val bg = when {
-        isSelected -> Honey
-        else -> Color.Transparent
-    }
+    val bg = if (isSelected) Honey else Color.Transparent
     val fg = when {
         isSelected -> Ink
         !cell.inMonth -> colors.onSurfaceVariant.copy(alpha = 0.4f)

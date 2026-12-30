@@ -13,7 +13,11 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import app.clingy.widget.WidgetUpdater
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 object SyncScheduler {
     private const val PERIODIC_RECONCILE_WORK = "clingy_widget_reconcile"
@@ -79,9 +83,24 @@ class PushNotifyWorker(
 class SyncBootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action ?: return
-        if (action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+        if (
+            action == Intent.ACTION_BOOT_COMPLETED ||
+            action == Intent.ACTION_MY_PACKAGE_REPLACED ||
+            action == Intent.ACTION_TIME_CHANGED ||
+            action == Intent.ACTION_TIMEZONE_CHANGED
+        ) {
             SyncScheduler.schedulePeriodicReconciliation(context)
             SyncScheduler.enqueuePushFlush(context)
+            val pending = goAsync()
+            val appContext = context.applicationContext
+            CoroutineScope(Dispatchers.IO).launch {
+                try {
+                    ReminderScheduler.reconcileFromSnapshot(appContext)
+                    WidgetUpdater.updateAll(appContext)
+                } finally {
+                    pending.finish()
+                }
+            }
         }
     }
 }

@@ -3,7 +3,9 @@ package app.clingy
 import app.clingy.schedule.*
 import java.time.Clock
 import java.time.Instant
+import java.time.LocalDate
 import java.time.LocalTime
+import java.time.ZoneId
 import java.time.ZoneOffset
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -30,13 +32,13 @@ class AgendaModelTest {
         Dispatchers.resetMain()
     }
 
-    @Test fun invalidDraftStaysOpenAndDeleteCanBeCancelled() {
+    @Test fun invalidDraftStaysOpenAndDeleteSupportsUndo() {
         val draft = Draft("Movie night", Participant.TOGETHER, screen.today, end = LocalTime.of(21, 0))
-        model.edit(Editor(null, draft))
+        model.edit(Editor(original = null, draft = draft))
         model.save()
         assertEquals(draft, screen.editor?.draft)
         assertTrue(screen.visible.isEmpty())
-        model.edit(Editor(null, draft.copy(start = LocalTime.of(19, 30))))
+        model.edit(Editor(original = null, draft = draft.copy(start = LocalTime.of(19, 30))))
         model.save()
         val movie = screen.visible.single()
         model.complete(movie, true)
@@ -45,22 +47,22 @@ class AgendaModelTest {
         model.complete(done, false)
         val reopened = screen.visible.single()
         assertFalse(reopened.completed)
-        val editor = Editor(reopened, reopened.details.copy(title = "Cinema"))
-        model.edit(editor.copy(deleting = true))
+        val editor = Editor(original = reopened, draft = reopened.details.copy(title = "Cinema"))
         model.edit(editor)
-        model.delete()
-        assertEquals(reopened, screen.visible.single())
         model.save()
         val edited = screen.visible.single()
         assertEquals("Cinema", edited.details.title)
         assertEquals(movie.id, edited.id)
-        model.edit(Editor(edited, edited.details, deleting = true))
+        model.edit(Editor(original = edited, draft = edited.details))
         model.delete()
         assertTrue(screen.visible.isEmpty())
+        assertEquals("Cinema", screen.lastDeleted?.details?.title)
+        model.undoLastDelete()
+        assertEquals("Cinema", screen.visible.single().details.title)
     }
 
     @Test fun undatedActivityIsReachableAfterSave() {
-        model.edit(Editor(null, Draft("Read")))
+        model.edit(Editor(original = null, draft = Draft("Read")))
         model.save()
         assertNull(screen.date)
         assertEquals("Read", screen.visible.single().details.title)
@@ -68,5 +70,59 @@ class AgendaModelTest {
         assertTrue(screen.visible.isEmpty())
         model.show(null)
         assertEquals(1, screen.visible.size)
+    }
+
+    @Test fun datePickerUtcConversionNeverShiftsNegativeTimeZones() {
+        val sample = LocalDate.of(2026, 12, 29)
+        val millis = localDateToUtcMillis(sample)
+        assertEquals(sample, utcMillisToLocalDate(millis))
+    }
+
+    @Test fun todayRolloverUsesCoupleZoneAndPreservesCalendarDate() {
+        val fortalezaClock = Clock.fixed(Instant.parse("2030-05-11T01:30:00Z"), ZoneOffset.UTC)
+        val m = AgendaModel(fortalezaClock, Agenda())
+        m.updateZoneId(ZoneId.of("America/Fortaleza"))
+        // 01:30 UTC on May 11 is still May 10 22:30 in America/Fortaleza (UTC-3)
+        assertEquals(LocalDate.of(2030, 5, 10), m.screen.value.today)
+
+        val chosen = LocalDate.of(2030, 6, 15)
+        m.openTab(AppTab.CALENDAR)
+        m.show(chosen)
+        assertEquals(chosen, m.screen.value.calendarDate)
+        m.openTab(AppTab.TODAY)
+        m.openTab(AppTab.CALENDAR)
+        assertEquals(chosen, m.screen.value.calendarDate)
+    }
+
+    @Test fun todayAndCalendarScreenStatesCoverAllFiveSealedVariants() {
+        val day = LocalDate.of(2030, 5, 10)
+        val base = Screen(
+            access = SpaceAccess.Authorized(Participant.FIRST),
+            agenda = Agenda(),
+            today = day,
+            date = day,
+            calendarDate = day
+        )
+
+        assertEquals(TodayState.Empty, base.todayState)
+        assertEquals(CalendarState.Empty, base.calendarState)
+
+        val loading = base.copy(loading = true)
+        assertEquals(TodayState.Loading, loading.todayState)
+        assertEquals(CalendarState.Loading, loading.calendarState)
+
+        val offline = base.copy(loading = true, emptyCacheOffline = true)
+        assertEquals(TodayState.OfflineNoCache, offline.todayState)
+        assertEquals(CalendarState.OfflineNoCache, offline.calendarState)
+
+        val errored = base.copy(loadError = true)
+        assertEquals(TodayState.Error, errored.todayState)
+        assertEquals(CalendarState.Error, errored.calendarState)
+
+        val withEntry = base.copy(agenda = Agenda().save(Draft("Dinner", Participant.TOGETHER, day)))
+        assertTrue(withEntry.todayState is TodayState.Content)
+        assertTrue(withEntry.calendarState is CalendarState.Content)
+        assertEquals(1, (withEntry.todayState as TodayState.Content).occurrences.size)
+        assertEquals(1, (withEntry.calendarState as CalendarState.Content).occurrences.size)
     }
 }

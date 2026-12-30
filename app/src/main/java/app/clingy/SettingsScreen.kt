@@ -1,7 +1,21 @@
 package app.clingy
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -12,6 +26,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -20,15 +35,18 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -40,6 +58,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import app.clingy.notifications.NotificationPreferences
+import app.clingy.notifications.ReminderOffset
 import app.clingy.relationship.CoupleNames
 import app.clingy.relationship.DateIssue
 import app.clingy.relationship.NameIssue
@@ -56,10 +77,12 @@ import java.time.format.FormatStyle
 fun SettingsScreen(
     screen: Screen,
     clock: Clock,
+    focusNotifications: Boolean = false,
     onClose: () -> Unit,
     onSaveNames: (CoupleNames) -> Unit,
     onUpdateSinceDate: (LocalDate?) -> Unit,
     onUpdateZoneId: (ZoneId) -> Unit,
+    onUpdateNotificationPreferences: (NotificationPreferences) -> Unit = {},
     onRefreshNow: () -> Unit,
     onSignOut: () -> Unit
 ) {
@@ -67,17 +90,40 @@ fun SettingsScreen(
     val colors = MaterialTheme.colorScheme
     val home = screen.home
     val diag = screen.diagnostics
+    val prefs = screen.notificationPreferences
     val dateFormat = remember { DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM) }
+    val scrollState = rememberScrollState()
 
     var selfName by remember(home.names.self) { mutableStateOf(home.names.self.orEmpty()) }
     var partnerName by remember(home.names.partner) { mutableStateOf(home.names.partner.orEmpty()) }
     var nameFeedback by remember { mutableStateOf<String?>(null) }
     var dateError by remember { mutableStateOf(false) }
     var confirmSignOut by remember { mutableStateOf(false) }
+    var showDatePicker by remember { mutableStateOf(false) }
+    var showSummaryTimePicker by remember { mutableStateOf(false) }
 
-    val selfIssue = validateDisplayName(selfName)
-    val partnerIssue = validateDisplayName(partnerName)
-    val namesValid = selfIssue == null && partnerIssue == null
+    var hasNotifPermission by remember {
+        mutableStateOf(
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) true
+            else ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasNotifPermission = granted
+    }
+
+    LaunchedEffect(focusNotifications) {
+        if (focusNotifications) {
+            scrollState.animateScrollTo(scrollState.maxValue / 2)
+        }
+    }
+
+    val selfIssue = if (selfName.isBlank()) null else validateDisplayName(selfName)
+    val partnerIssue = if (partnerName.isBlank()) null else validateDisplayName(partnerName)
+    val hasAnyName = selfName.trim().isNotEmpty() || partnerName.trim().isNotEmpty()
+    val namesValid = hasAnyName && selfIssue == null && partnerIssue == null
 
     fun formatInstant(instant: Instant?): String {
         if (instant == null) return "—"
@@ -90,17 +136,17 @@ fun SettingsScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp, vertical = 12.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 text = stringResource(R.string.settings),
                 modifier = Modifier.weight(1f).semantics { heading() },
-                fontSize = 34.sp,
-                lineHeight = 38.sp,
+                fontFamily = DisplayFont,
+                fontSize = 32.sp,
+                lineHeight = 36.sp,
                 letterSpacing = (-0.02).em,
-                fontWeight = FontWeight.Black
+                fontWeight = FontWeight.ExtraBold
             )
             val closeDesc = stringResource(R.string.close)
             IconButton(
@@ -111,7 +157,21 @@ fun SettingsScreen(
             }
         }
 
-        Spacer(Modifier.height(20.dp))
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .verticalScroll(scrollState)
+        ) {
+        if (screen.homeSaveError) {
+            Text(
+                text = stringResource(R.string.save_failed),
+                modifier = Modifier.padding(top = 6.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                color = colors.error,
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+
+        Spacer(Modifier.height(18.dp))
         SectionHeader(stringResource(R.string.names_section))
         Spacer(Modifier.height(8.dp))
         OutlinedTextField(
@@ -122,10 +182,10 @@ fun SettingsScreen(
             },
             label = { Text(stringResource(R.string.your_name)) },
             singleLine = true,
-            isError = selfName.isNotEmpty() && selfIssue != null,
+            isError = selfIssue != null,
             modifier = Modifier.fillMaxWidth()
         )
-        if (selfName.isNotEmpty() && selfIssue == NameIssue.TOO_LONG) {
+        if (selfIssue == NameIssue.TOO_LONG) {
             Text(stringResource(R.string.name_too_long), color = colors.error, style = MaterialTheme.typography.bodySmall)
         }
         Spacer(Modifier.height(10.dp))
@@ -137,10 +197,10 @@ fun SettingsScreen(
             },
             label = { Text(stringResource(R.string.partner_name)) },
             singleLine = true,
-            isError = partnerName.isNotEmpty() && partnerIssue != null,
+            isError = partnerIssue != null,
             modifier = Modifier.fillMaxWidth()
         )
-        if (partnerName.isNotEmpty() && partnerIssue == NameIssue.TOO_LONG) {
+        if (partnerIssue == NameIssue.TOO_LONG) {
             Text(stringResource(R.string.name_too_long), color = colors.error, style = MaterialTheme.typography.bodySmall)
         }
         Spacer(Modifier.height(10.dp))
@@ -164,7 +224,7 @@ fun SettingsScreen(
             )
         }
 
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(22.dp))
         HorizontalDivider(color = colors.outline.copy(alpha = 0.3f))
         Spacer(Modifier.height(16.dp))
 
@@ -192,16 +252,7 @@ fun SettingsScreen(
                         Text(stringResource(R.string.clear_date), color = colors.error)
                     }
                 }
-                TextButton(onClick = {
-                    pickDate(context, home.sinceDate ?: screen.today) { picked ->
-                        if (validateSinceDate(picked, clock, home.zoneId) == DateIssue.FUTURE) {
-                            dateError = true
-                        } else {
-                            dateError = false
-                            onUpdateSinceDate(picked)
-                        }
-                    }
-                }) {
+                TextButton(onClick = { showDatePicker = true }) {
                     Text(stringResource(R.string.choose_date), fontWeight = FontWeight.Bold)
                 }
             }
@@ -236,7 +287,124 @@ fun SettingsScreen(
             }
         }
 
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(22.dp))
+        HorizontalDivider(color = colors.outline.copy(alpha = 0.3f))
+        Spacer(Modifier.height(16.dp))
+
+        SectionHeader(stringResource(R.string.notifications_section))
+        Spacer(Modifier.height(8.dp))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(stringResource(R.string.notifications_permission_title), fontWeight = FontWeight.SemiBold)
+                    Text(
+                        stringResource(
+                            if (hasNotifPermission) R.string.notifications_permission_allowed
+                            else R.string.notifications_permission_denied
+                        ),
+                        color = colors.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                if (!hasNotifPermission) {
+                    TextButton(onClick = {
+                        permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }) {
+                        Text(stringResource(R.string.notifications_enable), fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+            if (!hasNotifPermission) {
+                TextButton(onClick = {
+                    val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                        data = Uri.fromParts("package", context.packageName, null)
+                    }
+                    runCatching { context.startActivity(intent) }
+                }) {
+                    Text(stringResource(R.string.notifications_open_settings))
+                }
+            }
+        }
+
+        PrefToggleRow(R.string.pref_reminders, prefs.remindersEnabled) {
+            onUpdateNotificationPreferences(prefs.copy(remindersEnabled = it))
+        }
+        Text(
+            stringResource(R.string.pref_default_reminder),
+            Modifier.padding(top = 6.dp, bottom = 6.dp),
+            fontWeight = FontWeight.SemiBold,
+            style = MaterialTheme.typography.bodyMedium
+        )
+        @OptIn(ExperimentalLayoutApi::class)
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            ReminderOffset.entries.forEach { offset ->
+                val active = prefs.defaultReminderMinutes == offset.minutes
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(if (active) Honey else colors.outline.copy(alpha = 0.14f))
+                        .clickable { onUpdateNotificationPreferences(prefs.copy(defaultReminderMinutes = offset.minutes)) }
+                        .heightIn(min = 48.dp)
+                        .padding(horizontal = 14.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        reminderOffsetLabel(offset.minutes),
+                        color = if (active) Ink else colors.onSurface,
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        PrefToggleRow(R.string.pref_together_edit, prefs.notifyTogetherEdit) {
+            onUpdateNotificationPreferences(prefs.copy(notifyTogetherEdit = it))
+        }
+        PrefToggleRow(R.string.pref_create, prefs.notifyCreate) {
+            onUpdateNotificationPreferences(prefs.copy(notifyCreate = it))
+        }
+        PrefToggleRow(R.string.pref_complete, prefs.notifyComplete) {
+            onUpdateNotificationPreferences(prefs.copy(notifyComplete = it))
+        }
+        PrefToggleRow(R.string.pref_daily_summary, prefs.dailySummaryEnabled) {
+            onUpdateNotificationPreferences(prefs.copy(dailySummaryEnabled = it))
+        }
+        if (prefs.dailySummaryEnabled) {
+            Row(
+                modifier = Modifier.fillMaxWidth().clickable { showSummaryTimePicker = true }.heightIn(min = 48.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(stringResource(R.string.pref_daily_summary_time), fontWeight = FontWeight.SemiBold)
+                Text(
+                    String.format("%02d:%02d", prefs.dailySummaryTime.hour, prefs.dailySummaryTime.minute),
+                    style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum", fontWeight = FontWeight.Bold)
+                )
+            }
+        }
+        PrefToggleRow(R.string.pref_affection, prefs.notifyAffection) {
+            onUpdateNotificationPreferences(prefs.copy(notifyAffection = it))
+        }
+        PrefToggleRow(R.string.pref_hide_lockscreen, prefs.hideLockScreenDetails) {
+            onUpdateNotificationPreferences(prefs.copy(hideLockScreenDetails = it))
+        }
+        Text(
+            stringResource(R.string.notif_timing_note),
+            modifier = Modifier.padding(top = 6.dp),
+            color = colors.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall
+        )
+
+        Spacer(Modifier.height(22.dp))
         HorizontalDivider(color = colors.outline.copy(alpha = 0.3f))
         Spacer(Modifier.height(16.dp))
 
@@ -266,7 +434,7 @@ fun SettingsScreen(
             Text(stringResource(R.string.refresh_widgets_now), fontWeight = FontWeight.Bold)
         }
 
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(22.dp))
         HorizontalDivider(color = colors.outline.copy(alpha = 0.3f))
         Spacer(Modifier.height(16.dp))
 
@@ -281,6 +449,42 @@ fun SettingsScreen(
             Text(stringResource(R.string.sign_out), color = colors.error, fontWeight = FontWeight.Bold)
         }
         Spacer(Modifier.height(24.dp))
+        }
+    }
+
+    if (showDatePicker) {
+        ClingyDatePickerDialog(
+            initialDate = home.sinceDate ?: screen.today,
+            maxDate = screen.today,
+            onDismiss = { showDatePicker = false },
+            onClear = if (home.sinceDate != null) {
+                {
+                    showDatePicker = false
+                    dateError = false
+                    onUpdateSinceDate(null)
+                }
+            } else null,
+            onSelect = { picked ->
+                showDatePicker = false
+                if (validateSinceDate(picked, clock, home.zoneId) == DateIssue.FUTURE) {
+                    dateError = true
+                } else {
+                    dateError = false
+                    onUpdateSinceDate(picked)
+                }
+            }
+        )
+    }
+
+    if (showSummaryTimePicker) {
+        ClingyTimePickerDialog(
+            initialTime = prefs.dailySummaryTime,
+            onDismiss = { showSummaryTimePicker = false },
+            onSelect = { time ->
+                showSummaryTimePicker = false
+                onUpdateNotificationPreferences(prefs.copy(dailySummaryTime = time))
+            }
+        )
     }
 
     if (confirmSignOut) {
@@ -306,12 +510,28 @@ fun SettingsScreen(
 }
 
 @Composable
+private fun PrefToggleRow(labelRes: Int, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().clickable { onChange(!checked) }.heightIn(min = 52.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            stringResource(labelRes),
+            modifier = Modifier.weight(1f).padding(end = 12.dp),
+            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium)
+        )
+        Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+@Composable
 private fun SectionHeader(title: String) {
     Text(
         text = title,
         modifier = Modifier.semantics { heading() },
-        fontSize = 14.sp,
-        fontWeight = FontWeight.ExtraBold,
+        fontSize = 13.sp,
+        fontWeight = FontWeight.Bold,
         letterSpacing = 0.04.em,
         color = MaterialTheme.colorScheme.onSurfaceVariant
     )

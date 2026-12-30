@@ -6,15 +6,40 @@ import java.time.YearMonth
 
 enum class AgendaFilter { ALL, FIRST, SECOND }
 
+fun Participant.matches(filter: AgendaFilter): Boolean = when (filter) {
+    AgendaFilter.ALL -> true
+    AgendaFilter.FIRST -> this == Participant.FIRST || this == Participant.TOGETHER
+    AgendaFilter.SECOND -> this == Participant.SECOND || this == Participant.TOGETHER
+}
+
 fun Agenda.filtered(filter: AgendaFilter): Agenda = when (filter) {
     AgendaFilter.ALL -> this
-    AgendaFilter.FIRST -> Agenda(
-        entries.filter { it.details.participant == Participant.FIRST || it.details.participant == Participant.TOGETHER }
-    )
-    AgendaFilter.SECOND -> Agenda(
-        entries.filter { it.details.participant == Participant.SECOND || it.details.participant == Participant.TOGETHER }
-    )
+    AgendaFilter.FIRST, AgendaFilter.SECOND -> {
+        val keptIds = mutableSetOf<UUIDKey>()
+        val keptEntries = entries.filter { entry ->
+            val keep = entry.details.participant.matches(filter) ||
+                exceptions.any { ex ->
+                    ex.seriesId == entry.id &&
+                        !ex.skipped &&
+                        ex.overrideDetails?.participant?.matches(filter) == true
+                }
+            if (keep) keptIds += entry.id
+            keep
+        }
+        val keptExceptions = exceptions.filter { it.seriesId in keptIds }
+        Agenda(keptEntries, keptExceptions)
+    }
 }
+
+private typealias UUIDKey = java.util.UUID
+
+fun Occurrence.matches(filter: AgendaFilter): Boolean = effectiveDetails.participant.matches(filter)
+
+fun Agenda.occurrencesOn(day: LocalDate, filter: AgendaFilter): List<Occurrence> =
+    filtered(filter).occurrencesOn(day).filter { it.matches(filter) }
+
+fun Agenda.anytimeOccurrences(filter: AgendaFilter): List<Occurrence> =
+    filtered(filter).anytimeOccurrences().filter { it.matches(filter) }
 
 data class CalendarDayCell(
     val date: LocalDate,
@@ -46,16 +71,18 @@ fun buildMonthGrid(
     val trailingOffset = (6 - (((lastOfMonth.dayOfWeek.value - firstDayOfWeek.value) + 7) % 7))
     val gridEnd = lastOfMonth.plusDays(trailingOffset.toLong())
 
+    val expanded = scoped.occurrencesIn(gridStart, gridEnd).filter { it.matches(filter) }
+
     val cells = mutableListOf<CalendarDayCell>()
     var cursor = gridStart
     while (!cursor.isAfter(gridEnd)) {
-        val dayEntries = scoped.on(cursor)
+        val dayOccurrences = expanded.filter { it.occursOn(cursor) }
         cells += CalendarDayCell(
             date = cursor,
             inMonth = YearMonth.from(cursor) == month,
-            activityCount = dayEntries.size,
-            hasTogether = dayEntries.any { it.details.participant == Participant.TOGETHER },
-            hasOpen = dayEntries.any { !it.completed }
+            activityCount = dayOccurrences.size,
+            hasTogether = dayOccurrences.any { it.effectiveDetails.participant == Participant.TOGETHER },
+            hasOpen = dayOccurrences.any { !it.completed }
         )
         cursor = cursor.plusDays(1)
     }

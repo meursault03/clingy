@@ -36,7 +36,9 @@ data class SyncSnapshot(
     val agenda: Agenda = Agenda(),
     val loading: Boolean = false,
     val offline: Boolean = false,
-    val pendingSync: Boolean = false
+    val pendingSync: Boolean = false,
+    val loadError: Boolean = false,
+    val emptyCacheOffline: Boolean = false
 )
 
 fun conflictReasonFor(latest: Entry?): ConflictReason =

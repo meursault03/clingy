@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import app.clingy.data.AgendaGateway
 import app.clingy.data.LocalAgendaGateway
 import app.clingy.data.SyncDiagnostics
+import app.clingy.notifications.NotificationPreferences
 import app.clingy.relationship.CoupleNames
 import app.clingy.relationship.HomeSpace
 import app.clingy.schedule.*
@@ -12,33 +13,105 @@ import java.time.Clock
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
+import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 enum class AppTab { TODAY, CALENDAR, US }
 
-data class Editor(val original: Entry?, val draft: Draft, val deleting: Boolean = false)
+sealed interface TodayState {
+    data object Loading : TodayState
+    data object OfflineNoCache : TodayState
+    data object Empty : TodayState
+    data object Error : TodayState
+    data class Content(val occurrences: List<Occurrence>) : TodayState
+}
+
+sealed interface CalendarState {
+    data object Loading : CalendarState
+    data object OfflineNoCache : CalendarState
+    data object Empty : CalendarState
+    data object Error : CalendarState
+    data class Content(val occurrences: List<Occurrence>) : CalendarState
+}
+
+enum class PendingScopeAction { SAVE, DELETE }
+
+data class Editor(
+    val original: Entry?,
+    val occurrence: Occurrence? = null,
+    val draft: Draft,
+    val reminderMinutes: Int? = null,
+    val pendingScopeAction: PendingScopeAction? = null
+) {
+    val isRecurringOccurrence: Boolean
+        get() = occurrence?.isRecurring == true && occurrence.originalDate != null
+}
 
 data class Screen(
     val access: SpaceAccess,
     val agenda: Agenda,
     val today: LocalDate,
     val date: LocalDate? = today,
+    val calendarDate: LocalDate = today,
     val editor: Editor? = null,
     val loading: Boolean = false,
     val offline: Boolean = false,
     val pendingSync: Boolean = false,
+    val loadError: Boolean = false,
+    val emptyCacheOffline: Boolean = false,
     val conflict: SyncConflict? = null,
     val saveError: Boolean = false,
+    val homeSaveError: Boolean = false,
+    val saving: Boolean = false,
     val tab: AppTab = AppTab.TODAY,
     val settingsOpen: Boolean = false,
+    val settingsFocusNotifications: Boolean = false,
     val calendarMonth: YearMonth = YearMonth.from(today),
     val filter: AgendaFilter = AgendaFilter.ALL,
     val home: HomeSpace = HomeSpace(),
-    val diagnostics: SyncDiagnostics = SyncDiagnostics()
+    val diagnostics: SyncDiagnostics = SyncDiagnostics(),
+    val notificationPreferences: NotificationPreferences = NotificationPreferences(),
+    val activityReminders: Map<UUID, Int> = emptyMap(),
+    val lastDeleted: Entry? = null
 ) {
-    val visible get() = date?.let(agenda::on) ?: agenda.anytime
+    val visibleOccurrences: List<Occurrence>
+        get() = when {
+            tab == AppTab.CALENDAR -> agenda.occurrencesOn(calendarDate, filter)
+            date == null -> agenda.anytimeOccurrences(filter)
+            else -> agenda.occurrencesOn(date, filter)
+        }
+
+    val visible: List<Entry>
+        get() = visibleOccurrences.map { it.entry }.distinctBy { it.id }
+
+    val calendarOccurrences: List<Occurrence>
+        get() = agenda.occurrencesOn(calendarDate, filter)
+
+    val todayState: TodayState
+        get() {
+            val occurrences = visibleOccurrences
+            return when {
+                occurrences.isNotEmpty() -> TodayState.Content(occurrences)
+                loadError -> TodayState.Error
+                emptyCacheOffline -> TodayState.OfflineNoCache
+                loading -> TodayState.Loading
+                else -> TodayState.Empty
+            }
+        }
+
+    val calendarState: CalendarState
+        get() {
+            val occurrences = calendarOccurrences
+            return when {
+                occurrences.isNotEmpty() -> CalendarState.Content(occurrences)
+                loadError -> CalendarState.Error
+                emptyCacheOffline -> CalendarState.OfflineNoCache
+                loading -> CalendarState.Loading
+                else -> CalendarState.Empty
+            }
+        }
 }
 
 class AgendaModel(
@@ -47,19 +120,28 @@ class AgendaModel(
 ) : ViewModel() {
     constructor(clock: Clock, initial: Agenda) : this(clock, LocalAgendaGateway(clock, initial))
 
+    private fun currentToday(zoneId: ZoneId): LocalDate = clock.instant().atZone(zoneId).toLocalDate()
+
     private val state = MutableStateFlow(
         gateway.snapshots.value.let { snap ->
-            val today = LocalDate.now(clock)
+            val initialHome = gateway.home.value
+            val today = currentToday(initialHome.zoneId)
             Screen(
                 access = snap.access,
                 agenda = snap.agenda,
                 today = today,
+                date = today,
+                calendarDate = today,
                 loading = snap.loading,
                 offline = snap.offline,
                 pendingSync = snap.pendingSync,
+                loadError = snap.loadError,
+                emptyCacheOffline = snap.emptyCacheOffline,
                 calendarMonth = YearMonth.from(today),
-                home = gateway.home.value,
-                diagnostics = gateway.diagnostics.value
+                home = initialHome,
+                diagnostics = gateway.diagnostics.value,
+                notificationPreferences = gateway.notificationPreferences.value,
+                activityReminders = gateway.activityReminders.value
             )
         }
     )
@@ -76,16 +158,32 @@ class AgendaModel(
                     loading = snap.loading,
                     offline = snap.offline,
                     pendingSync = snap.pendingSync,
+                    loadError = snap.loadError,
+                    emptyCacheOffline = snap.emptyCacheOffline,
                     editor = if (authorized) current.editor else null,
                     conflict = if (authorized) current.conflict else null,
                     saveError = if (authorized) current.saveError else false,
+                    homeSaveError = if (authorized) current.homeSaveError else false,
                     settingsOpen = if (authorized) current.settingsOpen else false
                 )
             }
         }
         viewModelScope.launch {
             gateway.home.collect { home ->
-                state.value = state.value.copy(home = home)
+                val current = state.value
+                val zoneToday = currentToday(home.zoneId)
+                val dateChanged = current.today != zoneToday
+                state.value = current.copy(
+                    home = home,
+                    today = zoneToday,
+                    date = if (dateChanged && current.date == current.today) zoneToday else current.date,
+                    calendarDate = if (dateChanged && current.calendarDate == current.today) zoneToday else current.calendarDate,
+                    calendarMonth = if (dateChanged && current.calendarMonth == YearMonth.from(current.today)) {
+                        YearMonth.from(zoneToday)
+                    } else {
+                        current.calendarMonth
+                    }
+                )
             }
         }
         viewModelScope.launch {
@@ -94,16 +192,27 @@ class AgendaModel(
             }
         }
         viewModelScope.launch {
+            gateway.notificationPreferences.collect { prefs ->
+                state.value = state.value.copy(notificationPreferences = prefs)
+            }
+        }
+        viewModelScope.launch {
+            gateway.activityReminders.collect { reminders ->
+                state.value = state.value.copy(activityReminders = reminders)
+            }
+        }
+        viewModelScope.launch {
             gateway.lateConflicts.collect { conflict ->
                 val current = state.value
                 val restoredEditor = when (val action = conflict.action) {
-                    is ConflictAction.SaveDraft -> Editor(action.base, action.draft)
+                    is ConflictAction.SaveDraft -> Editor(action.base, null, action.draft, state.value.activityReminders[action.base.id])
                     else -> current.editor
                 }
                 state.value = current.copy(
                     editor = restoredEditor,
                     conflict = conflict,
-                    saveError = false
+                    saveError = false,
+                    saving = false
                 )
             }
         }
@@ -111,12 +220,14 @@ class AgendaModel(
 
     fun refreshDay() {
         val current = state.value
-        val now = LocalDate.now(clock)
-        val dateChanged = current.date == current.today && current.today != now
+        val now = currentToday(current.home.zoneId)
+        val dateChanged = current.today != now
+        if (!dateChanged) return
         state.value = current.copy(
             today = now,
-            date = if (dateChanged) now else current.date,
-            calendarMonth = if (dateChanged && current.calendarMonth == YearMonth.from(current.today)) {
+            date = if (current.date == current.today) now else current.date,
+            calendarDate = if (current.calendarDate == current.today) now else current.calendarDate,
+            calendarMonth = if (current.calendarMonth == YearMonth.from(current.today)) {
                 YearMonth.from(now)
             } else {
                 current.calendarMonth
@@ -126,28 +237,23 @@ class AgendaModel(
 
     fun show(day: LocalDate?) {
         val current = state.value
-        state.value = current.copy(
-            date = day,
-            calendarMonth = if (day != null) YearMonth.from(day) else current.calendarMonth
-        )
+        state.value = if (current.tab == AppTab.CALENDAR && day != null) {
+            current.copy(
+                calendarDate = day,
+                calendarMonth = YearMonth.from(day)
+            )
+        } else {
+            current.copy(date = day)
+        }
     }
 
     fun openTab(tab: AppTab) {
         val current = state.value
-        val nextDate = when (tab) {
-            AppTab.TODAY -> current.today
-            AppTab.CALENDAR -> current.date ?: current.today
-            AppTab.US -> current.date
-        }
         state.value = current.copy(
             tab = tab,
             settingsOpen = false,
-            date = nextDate,
-            calendarMonth = if (tab == AppTab.CALENDAR && nextDate != null) {
-                YearMonth.from(nextDate)
-            } else {
-                current.calendarMonth
-            }
+            settingsFocusNotifications = false,
+            date = if (tab == AppTab.TODAY && current.date != null) current.today else current.date
         )
     }
 
@@ -159,8 +265,12 @@ class AgendaModel(
         }
     }
 
-    fun openSettings(open: Boolean) {
-        state.value = state.value.copy(settingsOpen = open)
+    fun openSettings(open: Boolean, focusNotifications: Boolean = false) {
+        state.value = state.value.copy(
+            settingsOpen = open,
+            settingsFocusNotifications = open && focusNotifications,
+            homeSaveError = if (open) false else state.value.homeSaveError
+        )
     }
 
     fun changeCalendarMonth(month: YearMonth) {
@@ -171,8 +281,13 @@ class AgendaModel(
         state.value = state.value.copy(filter = filter)
     }
 
-    fun edit(editor: Editor?) { state.value = state.value.copy(editor = editor, saveError = false) }
-    fun clearError() { state.value = state.value.copy(saveError = false) }
+    fun edit(editor: Editor?) {
+        state.value = state.value.copy(editor = editor, saveError = false)
+    }
+
+    fun clearError() {
+        state.value = state.value.copy(saveError = false, homeSaveError = false)
+    }
 
     fun complete(entry: Entry, done: Boolean) {
         viewModelScope.launch {
@@ -189,27 +304,13 @@ class AgendaModel(
         }
     }
 
-    fun save() {
-        val current = state.value
-        val editor = current.editor ?: return
-        if (editor.draft.issue != null) return
+    fun completeOccurrence(occurrence: Occurrence, done: Boolean) {
         viewModelScope.launch {
-            val result = if (editor.original == null) {
-                gateway.create(editor.draft)
-            } else {
-                gateway.update(editor.original, editor.draft)
-            }
-            when (result) {
-                is WriteResult.Applied -> state.value = state.value.copy(
-                    date = editor.draft.date,
-                    calendarMonth = editor.draft.date?.let(YearMonth::from) ?: state.value.calendarMonth,
-                    editor = null,
-                    conflict = null,
-                    saveError = false
-                )
+            when (val result = gateway.setOccurrenceCompleted(occurrence, done)) {
+                is WriteResult.Applied -> state.value = state.value.copy(saveError = false)
                 is WriteResult.Conflict -> state.value = state.value.copy(
                     conflict = SyncConflict(
-                        ConflictAction.SaveDraft(editor.original!!, editor.draft),
+                        ConflictAction.SetCompleted(occurrence.entry, done),
                         result.latest,
                         result.reason
                     ),
@@ -220,51 +321,151 @@ class AgendaModel(
         }
     }
 
-    fun delete() {
+    fun requestSave() {
         val current = state.value
         val editor = current.editor ?: return
-        if (!editor.deleting || editor.original == null) return
+        if (editor.draft.issue != null || current.saving) return
+        if (editor.isRecurringOccurrence) {
+            state.value = current.copy(editor = editor.copy(pendingScopeAction = PendingScopeAction.SAVE))
+        } else {
+            save(EditScope.ENTIRE_SERIES)
+        }
+    }
+
+    fun save(scope: EditScope = EditScope.ENTIRE_SERIES) {
+        val current = state.value
+        val editor = current.editor ?: return
+        if (editor.draft.issue != null || current.saving) return
+        state.value = current.copy(saving = true, saveError = false)
         viewModelScope.launch {
-            when (val result = gateway.delete(editor.original)) {
-                is WriteResult.Applied -> state.value = state.value.copy(
-                    editor = null,
-                    conflict = null,
-                    saveError = false
-                )
-                is WriteResult.Conflict -> {
-                    if (result.reason == ConflictReason.DELETED) {
-                        state.value = state.value.copy(editor = null, conflict = null, saveError = false)
-                    } else {
-                        state.value = state.value.copy(
-                            editor = editor.copy(deleting = false),
-                            conflict = SyncConflict(ConflictAction.DeleteEntry(editor.original), result.latest, result.reason),
-                            saveError = false
-                        )
-                    }
+            val result = when {
+                editor.original == null -> gateway.create(editor.draft)
+                editor.isRecurringOccurrence && editor.occurrence != null ->
+                    gateway.updateOccurrence(editor.occurrence, editor.draft, scope)
+                else -> gateway.update(editor.original, editor.draft)
+            }
+            when (result) {
+                is WriteResult.Applied -> {
+                    val targetId = result.entry.id
+                    gateway.setActivityReminder(targetId, editor.reminderMinutes)
+                    val savedDate = editor.draft.date
+                    val nextTabDate = if (current.tab == AppTab.CALENDAR) current.date else savedDate
+                    state.value = state.value.copy(
+                        date = nextTabDate,
+                        calendarDate = savedDate ?: state.value.calendarDate,
+                        calendarMonth = savedDate?.let(YearMonth::from) ?: state.value.calendarMonth,
+                        editor = null,
+                        conflict = null,
+                        saveError = false,
+                        saving = false
+                    )
                 }
+                is WriteResult.Conflict -> state.value = state.value.copy(
+                    editor = editor.copy(pendingScopeAction = null),
+                    conflict = SyncConflict(
+                        ConflictAction.SaveDraft(editor.original ?: return@launch, editor.draft),
+                        result.latest,
+                        result.reason
+                    ),
+                    saveError = false,
+                    saving = false
+                )
                 is WriteResult.Failed -> state.value = state.value.copy(
-                    editor = editor.copy(deleting = false),
-                    saveError = true
+                    editor = editor.copy(pendingScopeAction = null),
+                    saveError = true,
+                    saving = false
                 )
             }
         }
     }
 
+    fun requestDelete() {
+        val current = state.value
+        val editor = current.editor ?: return
+        if (editor.original == null || current.saving) return
+        if (editor.isRecurringOccurrence) {
+            state.value = current.copy(editor = editor.copy(pendingScopeAction = PendingScopeAction.DELETE))
+        } else {
+            delete(EditScope.ENTIRE_SERIES)
+        }
+    }
+
+    fun delete(scope: EditScope = EditScope.ENTIRE_SERIES) {
+        val current = state.value
+        val editor = current.editor ?: return
+        val original = editor.original ?: return
+        if (current.saving) return
+        state.value = current.copy(saving = true, saveError = false)
+        viewModelScope.launch {
+            val result = if (editor.isRecurringOccurrence && editor.occurrence != null) {
+                gateway.deleteOccurrence(editor.occurrence, scope)
+            } else {
+                gateway.delete(original)
+            }
+            when (result) {
+                is WriteResult.Applied -> {
+                    val keepDeleted = if (!editor.isRecurringOccurrence || scope == EditScope.ENTIRE_SERIES) original else null
+                    state.value = state.value.copy(
+                        editor = null,
+                        conflict = null,
+                        saveError = false,
+                        saving = false,
+                        lastDeleted = keepDeleted
+                    )
+                }
+                is WriteResult.Conflict -> {
+                    if (result.reason == ConflictReason.DELETED) {
+                        state.value = state.value.copy(editor = null, conflict = null, saveError = false, saving = false)
+                    } else {
+                        state.value = state.value.copy(
+                            editor = editor.copy(pendingScopeAction = null),
+                            conflict = SyncConflict(ConflictAction.DeleteEntry(original), result.latest, result.reason),
+                            saveError = false,
+                            saving = false
+                        )
+                    }
+                }
+                is WriteResult.Failed -> state.value = state.value.copy(
+                    editor = editor.copy(pendingScopeAction = null),
+                    saveError = true,
+                    saving = false
+                )
+            }
+        }
+    }
+
+    fun undoLastDelete() {
+        val deleted = state.value.lastDeleted ?: return
+        state.value = state.value.copy(lastDeleted = null)
+        viewModelScope.launch {
+            gateway.create(deleted.details)
+        }
+    }
+
+    fun updateNotificationPreferences(prefs: NotificationPreferences) {
+        viewModelScope.launch {
+            gateway.updateNotificationPreferences(prefs)
+        }
+    }
+
     fun updateSinceDate(date: LocalDate?) {
         viewModelScope.launch {
-            gateway.updateSinceDate(date)
+            val ok = gateway.updateSinceDate(date)
+            state.value = state.value.copy(homeSaveError = !ok)
         }
     }
 
     fun updateZoneId(zoneId: ZoneId) {
         viewModelScope.launch {
-            gateway.updateZoneId(zoneId)
+            val ok = gateway.updateZoneId(zoneId)
+            state.value = state.value.copy(homeSaveError = !ok)
         }
     }
 
     fun updateNames(names: CoupleNames) {
         viewModelScope.launch {
-            gateway.updateNames(names)
+            val ok = gateway.updateNames(names)
+            state.value = state.value.copy(homeSaveError = !ok)
         }
     }
 
@@ -329,7 +530,8 @@ class AgendaModel(
         val conflict = current.conflict ?: return
         val nextEditor = when {
             conflict.action !is ConflictAction.SaveDraft -> current.editor
-            conflict.latest != null && !conflict.latest.isDeleted -> Editor(conflict.latest, conflict.latest.details)
+            conflict.latest != null && !conflict.latest.isDeleted ->
+                Editor(conflict.latest, null, conflict.latest.details, current.activityReminders[conflict.latest.id])
             else -> null
         }
         state.value = current.copy(editor = nextEditor, conflict = null, saveError = false)
@@ -347,8 +549,11 @@ class AgendaModel(
                 editor = null,
                 conflict = null,
                 saveError = false,
+                homeSaveError = false,
                 settingsOpen = false,
-                tab = AppTab.TODAY
+                settingsFocusNotifications = false,
+                tab = AppTab.TODAY,
+                lastDeleted = null
             )
             gateway.signOut()
         }

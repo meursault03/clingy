@@ -7,9 +7,11 @@ import {
   initializeTestEnvironment
 } from "@firebase/rules-unit-testing";
 import {
+  collectionGroup,
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   setDoc,
   updateDoc
 } from "firebase/firestore";
@@ -92,13 +94,9 @@ describe("Firestore security rules", () => {
     await assertSucceeds(setDoc(refA, movieNight()));
     await assertSucceeds(getDoc(refB));
 
-    // Member B edits start time to 20:00 (rev 1 -> 2)
     await assertSucceeds(setDoc(refB, movieNight({ start: "20:00", revision: 2, updatedAt: 2000 })));
-    // Member A completes (rev 2 -> 3)
     await assertSucceeds(setDoc(refA, movieNight({ start: "20:00", completed: true, revision: 3, updatedAt: 3000 })));
-    // Member B reopens (rev 3 -> 4)
     await assertSucceeds(setDoc(refB, movieNight({ start: "20:00", completed: false, revision: 4, updatedAt: 4000 })));
-    // Member A soft-deletes (rev 4 -> 5)
     await assertSucceeds(setDoc(refA, movieNight({ start: "20:00", completed: false, revision: 5, updatedAt: 5000, deletedAt: 5000 })));
   });
 
@@ -109,15 +107,10 @@ describe("Firestore security rules", () => {
     const refB = doc(dbB, "activities", "act-2");
 
     await assertSucceeds(setDoc(refA, movieNight()));
-    // A edits time rev 1 -> 2
     await assertSucceeds(setDoc(refA, movieNight({ start: "20:00", revision: 2, updatedAt: 2000 })));
-    // B tries to complete from stale rev 1 (sending revision 2) -> rejected
     await assertFails(setDoc(refB, movieNight({ completed: true, revision: 2, updatedAt: 2100 })));
-    // Hard delete is always denied
     await assertFails(deleteDoc(refA));
-    // A soft-deletes rev 2 -> 3
     await assertSucceeds(setDoc(refA, movieNight({ start: "20:00", revision: 3, updatedAt: 3000, deletedAt: 3000 })));
-    // B cannot overwrite a soft-deleted activity even with revision 4
     await assertFails(setDoc(refB, movieNight({ title: "Resurrected", revision: 4, updatedAt: 4000, deletedAt: null })));
   });
 
@@ -132,6 +125,7 @@ describe("Firestore security rules", () => {
     for (const db of [unauth, anon, third]) {
       await assertFails(getDoc(doc(db, "shared", "access")));
       await assertFails(getDoc(doc(db, "activities", "act-3")));
+      await assertFails(getDocs(collectionGroup(db, "exceptions")));
       await assertFails(setDoc(doc(db, "activities", "act-4"), movieNight({ createdBy: THIRD_USER })));
       await assertFails(getDoc(doc(db, "shared", "home")));
       await assertFails(setDoc(doc(db, "other", "doc"), { x: 1 }));
@@ -149,9 +143,7 @@ describe("Firestore security rules", () => {
     await assertFails(setDoc(doc(dbA, "activities", "bad-time"), movieNight({ start: null, end: "21:00" })));
 
     await assertSucceeds(setDoc(doc(dbA, "activities", "act-5"), movieNight()));
-    // Changing createdBy on update is rejected
     await assertFails(setDoc(doc(dbB, "activities", "act-5"), movieNight({ createdBy: MEMBER_B, revision: 2 })));
-    // Injecting unknown participant on update is rejected
     await assertFails(setDoc(doc(dbB, "activities", "act-5"), movieNight({ participants: [UNKNOWN_PARTICIPANT], revision: 2 })));
   });
 
@@ -171,9 +163,7 @@ describe("Firestore security rules", () => {
     const homeRefA = doc(dbA, "shared", "home");
     const homeRefB = doc(dbB, "shared", "home");
 
-    // Backward-compatible minimal doc without names or updatedAt
     await assertSucceeds(setDoc(homeRefA, { sinceDate: null, zoneId: "America/Fortaleza" }));
-    // Full doc with real names and timestamp
     await assertSucceeds(setDoc(homeRefB, {
       sinceDate: "2024-09-08",
       zoneId: "America/Fortaleza",
@@ -182,15 +172,12 @@ describe("Firestore security rules", () => {
     }));
     await assertSucceeds(getDoc(homeRefA));
 
-    // Invalid date format
     await assertFails(setDoc(homeRefA, { sinceDate: "08/09/2024", zoneId: "America/Fortaleza" }));
-    // Unknown member key in names map
     await assertFails(setDoc(homeRefA, {
       sinceDate: "2024-09-08",
       zoneId: "America/Fortaleza",
       names: { [THIRD_USER]: "Intruder" }
     }));
-    // Blank or overly long display name
     await assertFails(setDoc(homeRefA, {
       sinceDate: "2024-09-08",
       zoneId: "America/Fortaleza",
@@ -201,17 +188,107 @@ describe("Firestore security rules", () => {
       zoneId: "America/Fortaleza",
       names: { [MEMBER_A]: "x".repeat(41) }
     }));
-    // Unknown field
     await assertFails(setDoc(homeRefA, {
       sinceDate: "2024-09-08",
       zoneId: "America/Fortaleza",
       extra: true
     }));
-    // Delete denied
     await assertFails(deleteDoc(homeRefA));
   });
 
-  it("restricts preferences/{uid} strictly to its owner and validates FCM fields", async () => {
+  it("validates recurring activities (0.3.0) while keeping 0.2.0 docs readable and writable", async () => {
+    const dbA = memberDb(MEMBER_A);
+
+    // 0.2.0 doc without repeat remains valid
+    await assertSucceeds(setDoc(doc(dbA, "activities", "v02-doc"), movieNight()));
+
+    // Valid weekly Mon/Wed recurrence
+    await assertSucceeds(setDoc(doc(dbA, "activities", "rec-weekly"), movieNight({
+      date: "2030-03-04",
+      repeat: {
+        frequency: "WEEKLY",
+        interval: 1,
+        weekdays: ["MONDAY", "WEDNESDAY"],
+        until: "2030-06-28"
+      }
+    })));
+
+    // Repeat without start date rejected
+    await assertFails(setDoc(doc(dbA, "activities", "bad-rec-date"), movieNight({
+      date: null,
+      repeat: { frequency: "DAILY", interval: 1, weekdays: [], until: null }
+    })));
+    // Zero interval rejected
+    await assertFails(setDoc(doc(dbA, "activities", "bad-rec-int"), movieNight({
+      repeat: { frequency: "DAILY", interval: 0, weekdays: [], until: null }
+    })));
+    // Weekly with empty weekdays rejected
+    await assertFails(setDoc(doc(dbA, "activities", "bad-rec-wd"), movieNight({
+      repeat: { frequency: "WEEKLY", interval: 1, weekdays: [], until: null }
+    })));
+    // Until before start date rejected
+    await assertFails(setDoc(doc(dbA, "activities", "bad-rec-until"), movieNight({
+      date: "2030-03-10",
+      repeat: { frequency: "DAILY", interval: 1, weekdays: [], until: "2030-03-01" }
+    })));
+  });
+
+  it("validates recurrence exceptions subcollection, collectionGroup read, and optimistic revisions", async () => {
+    const dbA = memberDb(MEMBER_A);
+    const dbB = memberDb(MEMBER_B);
+    const dbThird = memberDb(THIRD_USER);
+
+    await assertSucceeds(setDoc(doc(dbA, "activities", "series-1"), movieNight({
+      date: "2030-03-04",
+      repeat: { frequency: "WEEKLY", interval: 1, weekdays: ["MONDAY", "WEDNESDAY"], until: "2030-06-28" }
+    })));
+
+    const exRefA = doc(dbA, "activities", "series-1", "exceptions", "2030-03-06");
+    const exRefB = doc(dbB, "activities", "series-1", "exceptions", "2030-03-06");
+    const exDoc = {
+      activityId: "series-1",
+      originalDate: "2030-03-06",
+      skipped: false,
+      completed: true,
+      override: null,
+      revision: 1,
+      updatedAt: 1000
+    };
+
+    await assertSucceeds(setDoc(exRefA, exDoc));
+    await assertSucceeds(getDoc(exRefB));
+    await assertSucceeds(getDocs(collectionGroup(dbB, "exceptions")));
+    await assertFails(getDoc(doc(dbThird, "activities", "series-1", "exceptions", "2030-03-06")));
+
+    // Update with moved override requires revision increment
+    await assertSucceeds(setDoc(exRefB, {
+      ...exDoc,
+      completed: false,
+      override: {
+        title: "Moved lecture",
+        participants: [MEMBER_A, MEMBER_B],
+        date: "2030-03-07",
+        start: "18:00",
+        endDate: null,
+        end: null
+      },
+      revision: 2,
+      updatedAt: 2000
+    }));
+
+    // Stale revision rejected
+    await assertFails(setDoc(exRefA, { ...exDoc, revision: 2, updatedAt: 2100 }));
+    // Mismatched activityId rejected
+    await assertFails(setDoc(doc(dbA, "activities", "series-1", "exceptions", "2030-03-11"), {
+      ...exDoc,
+      activityId: "other-series",
+      originalDate: "2030-03-11"
+    }));
+    // Hard delete denied
+    await assertFails(deleteDoc(exRefA));
+  });
+
+  it("restricts preferences/{uid} strictly to its owner and validates FCM + notification preferences", async () => {
     const dbA = memberDb(MEMBER_A);
     const dbB = memberDb(MEMBER_B);
     const dbThird = memberDb(THIRD_USER);
@@ -222,18 +299,33 @@ describe("Firestore security rules", () => {
 
     await assertSucceeds(setDoc(prefAA, { fcmToken: "synthetic-device-token-123", fcmUpdatedAt: 1000 }));
     await assertSucceeds(getDoc(prefAA));
-    // Clearing token on sign-out
-    await assertSucceeds(setDoc(prefAA, { fcmToken: null, fcmUpdatedAt: 2000 }));
+    // Owner notification prefs merge alongside FCM token
+    await assertSucceeds(setDoc(prefAA, {
+      notifyCreate: true,
+      notifyComplete: false,
+      notifyTogetherEdit: true,
+      remindersEnabled: true,
+      dailySummaryEnabled: true,
+      dailySummaryTime: "08:30",
+      notifyAffection: true,
+      defaultReminderMinutes: 30,
+      hideLockScreenDetails: true,
+      activityReminders: { "act-1": 10 },
+      prefsUpdatedAt: 1500
+    }, { merge: true }));
+    await assertSucceeds(setDoc(prefAA, { fcmToken: null, fcmUpdatedAt: 2000 }, { merge: true }));
 
     // Partner and third users cannot read or write owner's private preferences
     await assertFails(getDoc(prefBA));
-    await assertFails(setDoc(prefBA, { fcmToken: "override", fcmUpdatedAt: 3000 }));
+    await assertFails(setDoc(prefBA, { remindersEnabled: false, prefsUpdatedAt: 3000 }, { merge: true }));
     await assertFails(getDoc(prefThirdA));
     await assertFails(setDoc(prefThirdA, { fcmToken: "override", fcmUpdatedAt: 3000 }));
 
-    // Unknown field, blank token, or delete denied
+    // Invalid fields rejected
     await assertFails(setDoc(prefAA, { fcmToken: "abc", fcmUpdatedAt: 3000, extra: true }));
     await assertFails(setDoc(prefAA, { fcmToken: "", fcmUpdatedAt: 3000 }));
+    await assertFails(setDoc(prefAA, { dailySummaryTime: "8:30", prefsUpdatedAt: 3000 }, { merge: true }));
+    await assertFails(setDoc(prefAA, { defaultReminderMinutes: -5, prefsUpdatedAt: 3000 }, { merge: true }));
     await assertFails(deleteDoc(prefAA));
   });
 });

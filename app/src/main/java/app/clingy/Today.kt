@@ -21,14 +21,25 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
+import android.app.Activity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.*
@@ -45,9 +56,31 @@ val Ink = Color(0xff211d20)
 private val Paper = Color(0xfffff4e4)
 private val Navy = Color(0xff20243d)
 
+val DisplayFont = FontFamily(
+    Font(R.font.bricolage_grotesque_bold, FontWeight.Bold),
+    Font(R.font.bricolage_grotesque_extrabold, FontWeight.ExtraBold),
+    Font(R.font.bricolage_grotesque_extrabold, FontWeight.Black)
+)
+
+val BodyFont = FontFamily(
+    Font(R.font.dm_sans_regular, FontWeight.Normal),
+    Font(R.font.dm_sans_medium, FontWeight.Medium),
+    Font(R.font.dm_sans_semibold, FontWeight.SemiBold),
+    Font(R.font.dm_sans_bold, FontWeight.Bold)
+)
+
 @Composable
-fun ClingyTheme(content: @Composable () -> Unit) {
-    val colors = if (isSystemInDarkTheme()) darkColorScheme(
+fun ClingyTheme(darkTheme: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = (view.context as? Activity)?.window ?: return@SideEffect
+            val controller = WindowCompat.getInsetsController(window, view)
+            controller.isAppearanceLightStatusBars = !darkTheme
+            controller.isAppearanceLightNavigationBars = !darkTheme
+        }
+    }
+    val colors = if (darkTheme) darkColorScheme(
         surface = Navy, onSurface = Paper, primary = Honey, onPrimary = Ink,
         onSurfaceVariant = Color(0xffdadbed), outline = Color(0xff989bb4), error = Color(0xffffa695)
     ) else lightColorScheme(
@@ -56,10 +89,19 @@ fun ClingyTheme(content: @Composable () -> Unit) {
     )
     val base = MaterialTheme.typography
     val typography = base.copy(
-        displayLarge = base.displayLarge.copy(letterSpacing = (-0.025).em, lineHeight = 40.sp),
-        headlineMedium = base.headlineMedium.copy(letterSpacing = (-0.02).em, lineHeight = 30.sp),
-        bodyLarge = base.bodyLarge.copy(letterSpacing = 0.em),
-        bodyMedium = base.bodyMedium.copy(letterSpacing = 0.01.em)
+        displayLarge = TextStyle(fontFamily = DisplayFont, fontWeight = FontWeight.ExtraBold, fontSize = 36.sp, lineHeight = 40.sp, letterSpacing = (-0.025).em),
+        displayMedium = TextStyle(fontFamily = DisplayFont, fontWeight = FontWeight.ExtraBold, fontSize = 32.sp, lineHeight = 36.sp, letterSpacing = (-0.02).em),
+        headlineLarge = TextStyle(fontFamily = DisplayFont, fontWeight = FontWeight.ExtraBold, fontSize = 28.sp, lineHeight = 34.sp, letterSpacing = (-0.02).em),
+        headlineMedium = TextStyle(fontFamily = DisplayFont, fontWeight = FontWeight.ExtraBold, fontSize = 24.sp, lineHeight = 30.sp, letterSpacing = (-0.02).em),
+        headlineSmall = TextStyle(fontFamily = DisplayFont, fontWeight = FontWeight.Bold, fontSize = 20.sp, lineHeight = 26.sp, letterSpacing = (-0.015).em),
+        titleLarge = TextStyle(fontFamily = BodyFont, fontWeight = FontWeight.SemiBold, fontSize = 18.sp, lineHeight = 24.sp),
+        titleMedium = TextStyle(fontFamily = BodyFont, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, lineHeight = 22.sp),
+        bodyLarge = TextStyle(fontFamily = BodyFont, fontWeight = FontWeight.Normal, fontSize = 16.sp, lineHeight = 22.sp),
+        bodyMedium = TextStyle(fontFamily = BodyFont, fontWeight = FontWeight.Normal, fontSize = 14.sp, lineHeight = 20.sp),
+        bodySmall = TextStyle(fontFamily = BodyFont, fontWeight = FontWeight.Medium, fontSize = 12.sp, lineHeight = 16.sp),
+        labelLarge = TextStyle(fontFamily = BodyFont, fontWeight = FontWeight.Bold, fontSize = 14.sp, lineHeight = 20.sp),
+        labelMedium = TextStyle(fontFamily = BodyFont, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, lineHeight = 16.sp),
+        labelSmall = TextStyle(fontFamily = BodyFont, fontWeight = FontWeight.Medium, fontSize = 11.sp, lineHeight = 14.sp)
     )
     MaterialTheme(colorScheme = colors, typography = typography) {
         Surface(Modifier.fillMaxSize(), content = content)
@@ -81,32 +123,49 @@ fun Today(
     show: (LocalDate?) -> Unit,
     edit: (Editor) -> Unit,
     complete: (Entry, Boolean) -> Unit,
+    completeOccurrence: (Occurrence, Boolean) -> Unit = { occ, done -> complete(occ.entry, done) },
     clock: Clock = Clock.systemDefaultZone(),
     onOpenTab: (AppTab) -> Unit = { if (it == AppTab.TODAY) show(screen.today) },
     onChangeMonth: (YearMonth) -> Unit = {},
     onChangeFilter: (AgendaFilter) -> Unit = {},
     onUpdateSinceDate: (LocalDate?) -> Unit = {},
     onRefreshNow: () -> Unit = {},
-    onOpenSettings: () -> Unit = {}
+    onOpenSettings: (Boolean) -> Unit = {},
+    onUndoDelete: () -> Unit = {}
 ) {
     val completed = stringResource(R.string.completed)
     val reopened = stringResource(R.string.reopened)
+    val deletedMsg = stringResource(R.string.deleted)
     val undo = stringResource(R.string.undo)
     val snack = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val reducedMotion = rememberReducedMotion()
     val add = {
-        val defaultDate = if (screen.tab == AppTab.US) screen.today else screen.date
-        edit(Editor(null, Draft(date = defaultDate)))
+        val defaultDate = when (screen.tab) {
+            AppTab.CALENDAR -> screen.calendarDate
+            AppTab.US -> screen.today
+            AppTab.TODAY -> screen.date
+        }
+        edit(Editor(original = null, occurrence = null, draft = Draft(date = defaultDate)))
     }
     val colors = MaterialTheme.colorScheme
-    val toggleWithUndo: (Entry, Boolean) -> Unit = { entry, done ->
-        complete(entry, done)
+    val toggleWithUndo: (Occurrence, Boolean) -> Unit = { occ, done ->
+        completeOccurrence(occ, done)
         snack.currentSnackbarData?.dismiss()
         scope.launch {
             val message = if (done) completed else reopened
             val result = snack.showSnackbar(message, undo, duration = SnackbarDuration.Short)
-            if (result == SnackbarResult.ActionPerformed) complete(entry.copy(completed = done), !done)
+            if (result == SnackbarResult.ActionPerformed) {
+                completeOccurrence(occ.copy(completed = done), !done)
+            }
+        }
+    }
+
+    LaunchedEffect(screen.lastDeleted?.id) {
+        if (screen.lastDeleted != null) {
+            snack.currentSnackbarData?.dismiss()
+            val result = snack.showSnackbar(deletedMsg, undo, duration = SnackbarDuration.Long)
+            if (result == SnackbarResult.ActionPerformed) onUndoDelete()
         }
     }
 
@@ -130,7 +189,9 @@ fun Today(
                         edit = edit,
                         add = add,
                         toggleWithUndo = toggleWithUndo,
-                        onOpenSettings = onOpenSettings
+                        onChangeFilter = onChangeFilter,
+                        onRefreshNow = onRefreshNow,
+                        onOpenSettings = { onOpenSettings(false) }
                     )
                     AppTab.CALENDAR -> CalendarScreen(
                         screen = screen,
@@ -139,6 +200,7 @@ fun Today(
                         onChangeFilter = onChangeFilter,
                         onEdit = edit,
                         onCompleteWithUndo = toggleWithUndo,
+                        onRefreshNow = onRefreshNow,
                         onOpenAnytime = {
                             onOpenTab(AppTab.TODAY)
                             show(null)
@@ -149,14 +211,15 @@ fun Today(
                         clock = clock,
                         onUpdateSinceDate = onUpdateSinceDate,
                         onRefreshNow = onRefreshNow,
-                        onOpenSettings = onOpenSettings
+                        onOpenSettings = { onOpenSettings(false) },
+                        onOpenNotifications = { onOpenSettings(true) }
                     )
                 }
             }
             SnackbarHost(snack, Modifier.align(Alignment.BottomCenter))
         }
         HorizontalDivider(Modifier.padding(horizontal = 10.dp), color = colors.outline.copy(alpha = .35f))
-        Row(Modifier.fillMaxWidth().padding(8.dp, 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().padding(8.dp, 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Row(
                 Modifier.weight(1f).horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(16.dp)
@@ -187,21 +250,24 @@ private fun TodayListContent(
     show: (LocalDate?) -> Unit,
     edit: (Editor) -> Unit,
     add: () -> Unit,
-    toggleWithUndo: (Entry, Boolean) -> Unit,
+    toggleWithUndo: (Occurrence, Boolean) -> Unit,
+    onChangeFilter: (AgendaFilter) -> Unit,
+    onRefreshNow: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
     val day = screen.date
     val colors = MaterialTheme.colorScheme
     val large = LocalDensity.current.fontScale > 1.3f
+    val reducedMotion = rememberReducedMotion()
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val artHeight = minOf(164.dp, maxHeight * 0.22f)
-        val art = maxHeight >= 540.dp && !large
-        val entries = screen.visible
+        val artHeight = minOf(158.dp, maxHeight * 0.21f)
+        val art = maxHeight >= 540.dp && !large && day != null
+        val todayState = screen.todayState
         LazyColumn(Modifier.fillMaxSize()) {
             item {
                 Row(
-                    Modifier.fillMaxWidth().padding(start = 10.dp, top = 16.dp, bottom = 10.dp, end = 2.dp),
+                    Modifier.fillMaxWidth().padding(start = 10.dp, top = 12.dp, bottom = 6.dp, end = 2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     val heading = when (day) {
@@ -212,13 +278,19 @@ private fun TodayListContent(
                     Text(
                         stringResource(heading),
                         Modifier.weight(1f).semantics { heading() },
-                        fontSize = if (large) 30.sp else 42.sp,
-                        lineHeight = if (large) 34.sp else 48.sp,
+                        fontFamily = DisplayFont,
+                        fontSize = if (large) 28.sp else 36.sp,
+                        lineHeight = if (large) 32.sp else 40.sp,
                         letterSpacing = (-0.025).em,
-                        fontWeight = FontWeight.Black
+                        fontWeight = FontWeight.ExtraBold
                     )
                     if (day != null && !large) {
-                        Text(day.label(), fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            day.label(),
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum")
+                        )
                     }
                     val settingsDesc = stringResource(R.string.settings)
                     IconButton(
@@ -228,11 +300,13 @@ private fun TodayListContent(
                         Text("⚙", fontSize = 20.sp)
                     }
                 }
-                if (large && day != null) Text(day.label(), Modifier.padding(start = 10.dp))
+                if (large && day != null) {
+                    Text(day.label(), Modifier.padding(start = 10.dp, bottom = 4.dp), style = MaterialTheme.typography.bodyMedium)
+                }
                 if (screen.pendingSync) {
                     Text(
                         stringResource(R.string.waiting_to_sync),
-                        Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
                         color = colors.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall
                     )
@@ -240,44 +314,143 @@ private fun TodayListContent(
                 if (screen.saveError) {
                     Text(
                         stringResource(R.string.save_failed),
-                        Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
                         color = colors.error,
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
                 if (art) {
                     SofaScene(Modifier.fillMaxWidth().height(artHeight).padding(horizontal = 10.dp))
-                    Spacer(Modifier.height(22.dp))
+                    Spacer(Modifier.height(10.dp))
                 }
-            }
-            if (entries.isEmpty()) item {
-                Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    val emptyText = when {
-                        screen.loading && screen.offline -> R.string.connect_to_load
-                        screen.loading -> R.string.loading
-                        else -> R.string.empty
-                    }
-                    Text(stringResource(emptyText))
-                    if (!screen.loading) {
-                        TextButton(onClick = add) { Text(stringResource(R.string.add_activity)) }
-                    }
-                }
-            }
-            items(entries, key = { it.id }) { entry ->
-                ActivityRow(
-                    entry = entry,
+                FilterStrip(
+                    active = screen.filter,
                     names = screen.home.names,
-                    edit = { edit(Editor(entry, entry.details)) },
-                    toggle = { done -> toggleWithUndo(entry, done) },
-                    modifier = Modifier.animateItem()
+                    onSelect = onChangeFilter,
+                    reducedMotion = reducedMotion
                 )
+                Spacer(Modifier.height(8.dp))
+            }
+            when (todayState) {
+                TodayState.Loading -> item {
+                    AgendaStatusBox {
+                        Text(stringResource(R.string.loading), color = colors.onSurfaceVariant)
+                    }
+                }
+                TodayState.OfflineNoCache -> item {
+                    AgendaStatusBox {
+                        Text(stringResource(R.string.connect_to_load), color = colors.onSurfaceVariant, fontWeight = FontWeight.SemiBold)
+                        TextButton(onClick = onRefreshNow) { Text(stringResource(R.string.retry), fontWeight = FontWeight.Bold) }
+                    }
+                }
+                TodayState.Error -> item {
+                    AgendaStatusBox {
+                        Text(stringResource(R.string.load_error), color = colors.error, fontWeight = FontWeight.SemiBold)
+                        TextButton(onClick = onRefreshNow) { Text(stringResource(R.string.retry), fontWeight = FontWeight.Bold) }
+                    }
+                }
+                TodayState.Empty -> item {
+                    AgendaStatusBox {
+                        Text(stringResource(R.string.empty), color = colors.onSurfaceVariant)
+                        TextButton(onClick = add) { Text(stringResource(R.string.add_activity), fontWeight = FontWeight.Bold) }
+                    }
+                }
+                is TodayState.Content -> items(todayState.occurrences, key = { it.stableKey }) { occ ->
+                    ActivityRow(
+                        occurrence = occ,
+                        displayedDay = day,
+                        names = screen.home.names,
+                        hasReminder = screen.activityReminders.containsKey(occ.entry.id),
+                        edit = {
+                            edit(
+                                Editor(
+                                    original = occ.entry,
+                                    occurrence = occ,
+                                    draft = occ.effectiveDetails.copy(repeat = occ.entry.details.repeat),
+                                    reminderMinutes = screen.activityReminders[occ.entry.id]
+                                )
+                            )
+                        },
+                        toggle = { done -> toggleWithUndo(occ, done) },
+                        modifier = Modifier.animateItem()
+                    )
+                }
             }
             item {
-                if (day != null && screen.agenda.anytime.isNotEmpty()) {
-                    TextButton(onClick = { show(null) }) { Text(stringResource(R.string.anytime)) }
-                } else if (day == null) {
-                    TextButton(onClick = { show(screen.today) }) { Text(stringResource(R.string.today)) }
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.Start
+                ) {
+                    if (day != null && screen.agenda.anytimeOccurrences(screen.filter).isNotEmpty()) {
+                        TextButton(onClick = { show(null) }) { Text(stringResource(R.string.anytime), fontWeight = FontWeight.Bold) }
+                    } else if (day == null) {
+                        TextButton(onClick = { show(screen.today) }) { Text(stringResource(R.string.today), fontWeight = FontWeight.Bold) }
+                    }
                 }
+                Spacer(Modifier.height(12.dp))
+            }
+        }
+    }
+}
+
+@Composable
+internal fun AgendaStatusBox(content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        content = content
+    )
+}
+
+@Composable
+internal fun FilterStrip(
+    active: AgendaFilter,
+    names: CoupleNames,
+    onSelect: (AgendaFilter) -> Unit,
+    reducedMotion: Boolean
+) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        val options = listOf(
+            AgendaFilter.ALL to stringResource(R.string.filter_all),
+            AgendaFilter.FIRST to (names.self ?: stringResource(R.string.first)),
+            AgendaFilter.SECOND to (names.partner ?: stringResource(R.string.second))
+        )
+        options.forEach { (filter, label) ->
+            val isSelected = active == filter
+            val bg by animateColorAsState(
+                targetValue = if (isSelected) Honey else colors.outline.copy(alpha = 0.14f),
+                animationSpec = if (reducedMotion) tween(0) else tween(160),
+                label = "filterBg"
+            )
+            val interaction = remember { MutableInteractionSource() }
+            Box(
+                modifier = Modifier
+                    .pressScale(interaction, reducedMotion = reducedMotion)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(bg)
+                    .clickable(
+                        interactionSource = interaction,
+                        indication = null,
+                        role = Role.Tab
+                    ) { onSelect(filter) }
+                    .semantics { selected = isSelected }
+                    .heightIn(min = 48.dp)
+                    .padding(horizontal = 16.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = label,
+                    color = if (isSelected) Ink else colors.onSurface,
+                    fontWeight = FontWeight.Bold,
+                    textDecoration = if (isSelected) TextDecoration.Underline else null
+                )
             }
         }
     }
@@ -316,31 +489,45 @@ private fun TabLabel(label: Int, active: Boolean, reducedMotion: Boolean, click:
 
 @Composable
 internal fun ActivityRow(
-    entry: Entry,
+    occurrence: Occurrence,
+    displayedDay: LocalDate?,
     names: CoupleNames,
+    hasReminder: Boolean,
     edit: () -> Unit,
     toggle: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val item = entry.details
+    val item = occurrence.effectiveDetails
     val shared = item.participant == Participant.TOGETHER
     val colors = MaterialTheme.colorScheme
     val ink = if (shared) Ink else colors.onSurface
+    val subInk = if (shared) Color(0xff574d49) else colors.onSurfaceVariant
+    val contentAlpha = if (occurrence.completed) 0.62f else 1f
     val large = LocalDensity.current.fontScale > 1.3f
     val reducedMotion = rememberReducedMotion()
     val haptics = LocalHapticFeedback.current
-    val time = item.start?.toString().orEmpty()
-    val end = item.end?.let { if (item.endDate == null || item.endDate == item.date) it.toString() else "${item.endDate.label()} $it" }
-    val interval = if (end == null) time else stringResource(R.string.interval, time, end)
-    val stacked = large || end != null
+
+    val isContinuation = displayedDay != null && item.date != null && item.date != displayedDay
+    val startText = item.start?.toString().orEmpty()
+    val endText = item.end?.let {
+        if (item.endDate == null || item.endDate == item.date) it.toString()
+        else if (isContinuation) it.toString()
+        else "${item.endDate.label()} $it"
+    }
+    val interval = when {
+        isContinuation && endText != null -> stringResource(R.string.until_time, endText)
+        endText != null && startText.isNotEmpty() -> stringResource(R.string.interval, startText, endText)
+        else -> startText
+    }
+    val stacked = large || endText != null || isContinuation
 
     val checkScale by animateFloatAsState(
-        targetValue = if (entry.completed) 1.0f else 0.94f,
+        targetValue = if (occurrence.completed) 1.0f else 0.94f,
         animationSpec = if (reducedMotion) tween(0) else ClingySprings.Delight,
         label = "checkScale"
     )
     val checkFill by animateColorAsState(
-        targetValue = if (entry.completed) ink else Color.Transparent,
+        targetValue = if (occurrence.completed) ink else Color.Transparent,
         animationSpec = if (reducedMotion) tween(0) else tween(140),
         label = "checkFill"
     )
@@ -348,40 +535,77 @@ internal fun ActivityRow(
 
     Column(modifier = modifier) {
         Row(
-            Modifier.fillMaxWidth().padding(vertical = 2.dp).clip(RoundedCornerShape(18.dp))
-                .background(if (shared) Honey else Color.Transparent).heightIn(min = 82.dp),
+            Modifier.fillMaxWidth()
+                .padding(vertical = 2.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(if (shared) Honey else Color.Transparent)
+                .then(
+                    if (shared) Modifier.border(1.5.dp, Ink.copy(alpha = 0.22f), RoundedCornerShape(18.dp))
+                    else Modifier
+                )
+                .heightIn(min = 76.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
-                Modifier.weight(1f).clickable(onClick = edit).heightIn(min = 82.dp).padding(12.dp),
+                Modifier.weight(1f)
+                    .clickable(onClick = edit)
+                    .heightIn(min = 76.dp)
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .graphicsLayer { alpha = contentAlpha },
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (!stacked) Text(
-                    time, Modifier.width(78.dp), color = ink, fontWeight = FontWeight.Bold,
-                    style = MaterialTheme.typography.bodyLarge.copy(fontFeatureSettings = "tnum")
-                )
-                Column {
+                if (!stacked) {
+                    Text(
+                        startText,
+                        Modifier.width(72.dp),
+                        color = ink,
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.bodyLarge.copy(fontFeatureSettings = "tnum")
+                    )
+                }
+                Column(Modifier.weight(1f)) {
                     if (stacked && interval.isNotEmpty()) {
                         Text(
-                            interval, color = ink,
-                            style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum")
+                            interval,
+                            color = ink,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontFeatureSettings = "tnum"
+                            )
                         )
                     }
                     Text(
-                        item.title, color = ink, fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold,
-                        textDecoration = if (entry.completed) TextDecoration.LineThrough else null
+                        item.title,
+                        color = ink,
+                        fontFamily = BodyFont,
+                        fontSize = 18.sp,
+                        lineHeight = 24.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        textDecoration = if (occurrence.completed) TextDecoration.LineThrough else null
                     )
-                    Text(
-                        item.participant.label(names),
-                        color = if (shared) Color(0xff574d49) else colors.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodyMedium
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val metaParts = buildList {
+                            add(item.participant.label(names))
+                            if (occurrence.isRecurring) add(stringResource(R.string.repeat_symbol))
+                            if (hasReminder) add(stringResource(R.string.reminder_set_badge))
+                        }
+                        Text(
+                            metaParts.joinToString(" · "),
+                            color = subInk,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontWeight = if (shared) FontWeight.SemiBold else FontWeight.Normal
+                            )
+                        )
+                    }
                 }
             }
-            val action = stringResource(if (entry.completed) R.string.reopen else R.string.complete, item.title)
+            val action = stringResource(if (occurrence.completed) R.string.reopen else R.string.complete, item.title)
             Box(
-                Modifier.padding(end = 8.dp).size(48.dp)
-                    .toggleable(entry.completed, role = Role.Checkbox) { done ->
+                Modifier.padding(end = 6.dp).size(48.dp)
+                    .toggleable(occurrence.completed, role = Role.Checkbox) { done ->
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         toggle(done)
                     }
@@ -396,14 +620,24 @@ internal fun ActivityRow(
                         .border(2.dp, ink, CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (entry.completed) {
-                        Text(
-                            stringResource(R.string.check_symbol),
-                            color = checkGlyphColor,
-                            fontSize = 14.sp,
-                            lineHeight = 16.sp,
-                            fontWeight = FontWeight.Black
-                        )
+                    if (occurrence.completed) {
+                        // Vector checkmark scales cleanly at all font scales (including 200%) without clipping.
+                        Canvas(Modifier.size(13.dp)) {
+                            val path = Path().apply {
+                                moveTo(size.width * 0.14f, size.height * 0.52f)
+                                lineTo(size.width * 0.40f, size.height * 0.78f)
+                                lineTo(size.width * 0.88f, size.height * 0.24f)
+                            }
+                            drawPath(
+                                path = path,
+                                color = checkGlyphColor,
+                                style = Stroke(
+                                    width = 2.6.dp.toPx(),
+                                    cap = StrokeCap.Round,
+                                    join = StrokeJoin.Round
+                                )
+                            )
+                        }
                     }
                 }
             }
@@ -415,7 +649,7 @@ internal fun ActivityRow(
 @Composable
 private fun SofaScene(modifier: Modifier) {
     Box(modifier) {
-        if (isSystemInDarkTheme()) {
+        if (MaterialTheme.colorScheme.surface == Navy) {
             Image(painterResource(R.drawable.sofa_ear_outline), null, Modifier.matchParentSize())
         }
         Image(painterResource(R.drawable.sofa), null, Modifier.matchParentSize())

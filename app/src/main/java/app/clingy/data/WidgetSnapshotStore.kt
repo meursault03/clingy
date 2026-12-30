@@ -8,12 +8,19 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import app.clingy.notifications.NotificationPreferences
 import app.clingy.relationship.CoupleNames
 import app.clingy.relationship.DEFAULT_COUPLE_ZONE
 import app.clingy.relationship.HomeSpace
 import app.clingy.schedule.Agenda
+import app.clingy.schedule.Draft
 import app.clingy.schedule.Entry
+import app.clingy.schedule.Occurrence
 import app.clingy.schedule.Participant
+import app.clingy.schedule.RecurrenceFrequency
+import app.clingy.schedule.RecurrenceRule
+import app.clingy.schedule.SeriesException
+import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
@@ -35,8 +42,12 @@ data class WidgetItem(
     val start: LocalTime?,
     val endDate: LocalDate?,
     val end: LocalTime?,
-    val completed: Boolean
+    val completed: Boolean,
+    val originalDate: LocalDate? = date,
+    val isRecurring: Boolean = false
 ) {
+    val stableKey: String get() = "$id:${originalDate ?: "anytime"}"
+
     fun occursOn(day: LocalDate): Boolean {
         val first = date ?: return false
         val last = endDate ?: first
@@ -56,13 +67,51 @@ data class WidgetSnapshot(
     fun homeSpace(): HomeSpace = HomeSpace(sinceDate = sinceDate, zoneId = zoneId, names = names)
     fun itemsOn(day: LocalDate): List<WidgetItem> = items
         .filter { it.occursOn(day) }
-        .sortedBy { if (it.date == day) it.start else LocalTime.MIN }
+        .sortedWith(
+            compareBy<WidgetItem>(
+                { it.completed },
+                { if (it.date == day) it.start else LocalTime.MIN },
+                { it.title.lowercase() },
+                { it.stableKey }
+            )
+        )
 }
 
 data class PendingPushEvent(
     val eventId: String,
     val kind: String,
     val createdAtMs: Long
+)
+
+data class PersistedPendingConflictAction(
+    val entryId: UUID,
+    val baseRevision: Long,
+    val kind: String, // "SAVE", "COMPLETE", "DELETE"
+    val done: Boolean = false,
+    val title: String? = null,
+    val participant: Participant? = null,
+    val date: LocalDate? = null,
+    val start: LocalTime? = null,
+    val endDate: LocalDate? = null,
+    val end: LocalTime? = null
+)
+
+data class ReminderSnapshotData(
+    val authorized: Boolean,
+    val zoneId: ZoneId,
+    val prefs: NotificationPreferences,
+    val activityReminders: Map<UUID, Int>,
+    val scheduledKeys: Set<String>,
+    val firedKeys: Set<String>,
+    val metadataByKey: Map<String, ReminderDisplayMeta>
+)
+
+data class ReminderDisplayMeta(
+    val entryId: String,
+    val occurrenceDate: String,
+    val title: String,
+    val startTime: String?,
+    val participant: String
 )
 
 object WidgetSnapshotStore {
@@ -81,9 +130,19 @@ object WidgetSnapshotStore {
     private val KEY_FCM_REGISTERED = booleanPreferencesKey("diag_fcm_registered")
     private val KEY_SEEN_EVENT_IDS = stringPreferencesKey("seen_event_ids")
     private val KEY_PENDING_PUSHES = stringPreferencesKey("pending_pushes")
+    private val KEY_PENDING_CONFLICT_ACTIONS = stringPreferencesKey("pending_conflict_actions")
+
+    private val KEY_NOTIF_PREFS = stringPreferencesKey("notif_prefs_json")
+    private val KEY_ACTIVITY_REMINDERS = stringPreferencesKey("activity_reminders_json")
+    private val KEY_SCHEDULED_REMINDERS = stringPreferencesKey("scheduled_reminders_json")
+    private val KEY_FIRED_REMINDERS = stringPreferencesKey("fired_reminders_json")
+    private val KEY_REMINDER_META = stringPreferencesKey("reminder_meta_json")
+    private val KEY_AGENDA_ENTRIES = stringPreferencesKey("agenda_entries_json")
+    private val KEY_AGENDA_EXCEPTIONS = stringPreferencesKey("agenda_exceptions_json")
 
     private const val MAX_SEEN_EVENTS = 40
     private const val MAX_PENDING_PUSHES = 20
+    private const val MAX_FIRED_REMINDERS = 120
 
     suspend fun readSnapshot(context: Context): WidgetSnapshot {
         val prefs = context.widgetSnapshotDataStore.data.first()
@@ -113,7 +172,8 @@ object WidgetSnapshotStore {
         updatedAtMs: Long,
         offline: Boolean
     ) {
-        val items = agenda.activeEntries.map { it.toWidgetItem() }
+        val today = Instant.ofEpochMilli(updatedAtMs).atZone(home.zoneId).toLocalDate()
+        val items = agenda.occurrencesIn(today.minusDays(1), today.plusDays(7)).map { it.toWidgetItem() }
         context.widgetSnapshotDataStore.edit { prefs ->
             prefs[KEY_AUTHORIZED] = true
             prefs[KEY_UPDATED_AT] = updatedAtMs
@@ -124,19 +184,32 @@ object WidgetSnapshotStore {
             if (normalized.self != null) prefs[KEY_SELF_NAME] = normalized.self else prefs.remove(KEY_SELF_NAME)
             if (normalized.partner != null) prefs[KEY_PARTNER_NAME] = normalized.partner else prefs.remove(KEY_PARTNER_NAME)
             prefs[KEY_ITEMS_JSON] = encodeItems(items)
+            prefs[KEY_AGENDA_ENTRIES] = encodeEntries(agenda.activeEntries)
+            prefs[KEY_AGENDA_EXCEPTIONS] = encodeExceptions(agenda.exceptions)
         }
+    }
+
+    suspend fun readCachedAgenda(context: Context): Agenda {
+        val prefs = context.widgetSnapshotDataStore.data.first()
+        if (prefs[KEY_AUTHORIZED] != true) return Agenda()
+        return Agenda(
+            entries = decodeEntries(prefs[KEY_AGENDA_ENTRIES]),
+            exceptions = decodeExceptions(prefs[KEY_AGENDA_EXCEPTIONS])
+        )
     }
 
     suspend fun markItemCompletedOptimistically(
         context: Context,
         id: UUID,
+        originalDate: LocalDate?,
         completed: Boolean,
         nowMs: Long
     ) {
         context.widgetSnapshotDataStore.edit { prefs ->
             if (prefs[KEY_AUTHORIZED] != true) return@edit
             val items = decodeItems(prefs[KEY_ITEMS_JSON]).map {
-                if (it.id == id) it.copy(completed = completed) else it
+                val sameOccurrence = it.id == id && (originalDate == null || it.originalDate == originalDate)
+                if (sameOccurrence) it.copy(completed = completed) else it
             }
             prefs[KEY_ITEMS_JSON] = encodeItems(items)
             prefs[KEY_UPDATED_AT] = nowMs
@@ -155,6 +228,14 @@ object WidgetSnapshotStore {
             prefs.remove(KEY_ITEMS_JSON)
             prefs.remove(KEY_PENDING_PUSHES)
             prefs.remove(KEY_SEEN_EVENT_IDS)
+            prefs.remove(KEY_PENDING_CONFLICT_ACTIONS)
+            prefs.remove(KEY_NOTIF_PREFS)
+            prefs.remove(KEY_ACTIVITY_REMINDERS)
+            prefs.remove(KEY_SCHEDULED_REMINDERS)
+            prefs.remove(KEY_FIRED_REMINDERS)
+            prefs.remove(KEY_REMINDER_META)
+            prefs.remove(KEY_AGENDA_ENTRIES)
+            prefs.remove(KEY_AGENDA_EXCEPTIONS)
             prefs[KEY_FCM_REGISTERED] = false
         }
     }
@@ -185,6 +266,128 @@ object WidgetSnapshotStore {
 
     suspend fun setFcmRegistered(context: Context, registered: Boolean) {
         context.widgetSnapshotDataStore.edit { it[KEY_FCM_REGISTERED] = registered }
+    }
+
+    suspend fun writeNotificationPrefs(context: Context, notifPrefs: NotificationPreferences) {
+        val obj = JSONObject()
+            .put("notifyCreate", notifPrefs.notifyCreate)
+            .put("notifyComplete", notifPrefs.notifyComplete)
+            .put("notifyTogetherEdit", notifPrefs.notifyTogetherEdit)
+            .put("remindersEnabled", notifPrefs.remindersEnabled)
+            .put("dailySummaryEnabled", notifPrefs.dailySummaryEnabled)
+            .put("dailySummaryTime", String.format("%02d:%02d", notifPrefs.dailySummaryTime.hour, notifPrefs.dailySummaryTime.minute))
+            .put("notifyAffection", notifPrefs.notifyAffection)
+            .put("hideLockScreenDetails", notifPrefs.hideLockScreenDetails)
+        if (notifPrefs.defaultReminderMinutes != null) {
+            obj.put("defaultReminderMinutes", notifPrefs.defaultReminderMinutes)
+        }
+        context.widgetSnapshotDataStore.edit { it[KEY_NOTIF_PREFS] = obj.toString() }
+    }
+
+    suspend fun readNotificationPrefs(context: Context): NotificationPreferences {
+        val raw = context.widgetSnapshotDataStore.data.first()[KEY_NOTIF_PREFS] ?: return NotificationPreferences()
+        return runCatching {
+            val obj = JSONObject(raw)
+            val time = obj.optString("dailySummaryTime").takeIf { it.isNotBlank() }
+                ?.let { runCatching { LocalTime.parse(it) }.getOrNull() } ?: LocalTime.of(8, 0)
+            val defaultMin = if (obj.has("defaultReminderMinutes")) obj.optInt("defaultReminderMinutes") else null
+            NotificationPreferences(
+                notifyCreate = obj.optBoolean("notifyCreate", false),
+                notifyComplete = obj.optBoolean("notifyComplete", false),
+                notifyTogetherEdit = obj.optBoolean("notifyTogetherEdit", true),
+                remindersEnabled = obj.optBoolean("remindersEnabled", true),
+                dailySummaryEnabled = obj.optBoolean("dailySummaryEnabled", false),
+                dailySummaryTime = time,
+                notifyAffection = obj.optBoolean("notifyAffection", true),
+                defaultReminderMinutes = defaultMin,
+                hideLockScreenDetails = obj.optBoolean("hideLockScreenDetails", true)
+            )
+        }.getOrDefault(NotificationPreferences())
+    }
+
+    suspend fun writeActivityReminders(context: Context, reminders: Map<UUID, Int>) {
+        val obj = JSONObject()
+        reminders.forEach { (id, min) -> obj.put(id.toString(), min) }
+        context.widgetSnapshotDataStore.edit { it[KEY_ACTIVITY_REMINDERS] = obj.toString() }
+    }
+
+    suspend fun readActivityReminders(context: Context): Map<UUID, Int> {
+        val raw = context.widgetSnapshotDataStore.data.first()[KEY_ACTIVITY_REMINDERS] ?: return emptyMap()
+        return runCatching {
+            val obj = JSONObject(raw)
+            buildMap {
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val id = runCatching { UUID.fromString(key) }.getOrNull() ?: continue
+                    val min = obj.optInt(key, -1)
+                    if (min >= 0) put(id, min)
+                }
+            }
+        }.getOrDefault(emptyMap())
+    }
+
+    suspend fun readReminderSnapshot(context: Context): ReminderSnapshotData {
+        val prefs = context.widgetSnapshotDataStore.data.first()
+        val zone = prefs[KEY_ZONE_ID]?.let { runCatching { ZoneId.of(it) }.getOrNull() } ?: DEFAULT_COUPLE_ZONE
+        return ReminderSnapshotData(
+            authorized = prefs[KEY_AUTHORIZED] ?: false,
+            zoneId = zone,
+            prefs = readNotificationPrefs(context),
+            activityReminders = readActivityReminders(context),
+            scheduledKeys = decodeStringList(prefs[KEY_SCHEDULED_REMINDERS]).toSet(),
+            firedKeys = decodeStringList(prefs[KEY_FIRED_REMINDERS]).toSet(),
+            metadataByKey = decodeReminderMeta(prefs[KEY_REMINDER_META])
+        )
+    }
+
+    suspend fun writeScheduledReminders(
+        context: Context,
+        keys: Set<String>,
+        metadataByKey: Map<String, ReminderDisplayMeta>
+    ) {
+        context.widgetSnapshotDataStore.edit { prefs ->
+            prefs[KEY_SCHEDULED_REMINDERS] = JSONArray(keys.toList()).toString()
+            prefs[KEY_REMINDER_META] = encodeReminderMeta(metadataByKey)
+        }
+    }
+
+    suspend fun markAndCheckFiredReminder(context: Context, key: String): Boolean {
+        if (key.isBlank()) return false
+        var alreadyFired = false
+        context.widgetSnapshotDataStore.edit { prefs ->
+            val list = decodeStringList(prefs[KEY_FIRED_REMINDERS]).toMutableList()
+            if (key in list) {
+                alreadyFired = true
+            } else {
+                list += key
+                val trimmed = if (list.size > MAX_FIRED_REMINDERS) list.takeLast(MAX_FIRED_REMINDERS) else list
+                prefs[KEY_FIRED_REMINDERS] = JSONArray(trimmed).toString()
+            }
+        }
+        return alreadyFired
+    }
+
+    suspend fun savePendingConflictAction(context: Context, action: PersistedPendingConflictAction) {
+        context.widgetSnapshotDataStore.edit { prefs ->
+            val list = decodeConflictActions(prefs[KEY_PENDING_CONFLICT_ACTIONS])
+                .filterNot { it.entryId == action.entryId }
+                .toMutableList()
+            list += action
+            prefs[KEY_PENDING_CONFLICT_ACTIONS] = encodeConflictActions(list)
+        }
+    }
+
+    suspend fun removePendingConflictAction(context: Context, entryId: UUID) {
+        context.widgetSnapshotDataStore.edit { prefs ->
+            val next = decodeConflictActions(prefs[KEY_PENDING_CONFLICT_ACTIONS]).filterNot { it.entryId == entryId }
+            prefs[KEY_PENDING_CONFLICT_ACTIONS] = encodeConflictActions(next)
+        }
+    }
+
+    suspend fun readPendingConflictAction(context: Context, entryId: UUID): PersistedPendingConflictAction? {
+        val prefs = context.widgetSnapshotDataStore.data.first()
+        return decodeConflictActions(prefs[KEY_PENDING_CONFLICT_ACTIONS]).firstOrNull { it.entryId == entryId }
     }
 
     suspend fun markAndCheckDuplicateEvent(context: Context, eventId: String): Boolean {
@@ -226,15 +429,17 @@ object WidgetSnapshotStore {
         }
     }
 
-    private fun Entry.toWidgetItem(): WidgetItem = WidgetItem(
-        id = id,
-        title = details.title,
-        participant = details.participant,
-        date = details.date,
-        start = details.start,
-        endDate = details.endDate,
-        end = details.end,
-        completed = completed
+    private fun Occurrence.toWidgetItem(): WidgetItem = WidgetItem(
+        id = entry.id,
+        title = effectiveDetails.title,
+        participant = effectiveDetails.participant,
+        date = effectiveDetails.date,
+        start = effectiveDetails.start,
+        endDate = effectiveDetails.endDate,
+        end = effectiveDetails.end,
+        completed = completed,
+        originalDate = originalDate ?: effectiveDetails.date,
+        isRecurring = isRecurring
     )
 
     private fun encodeItems(items: List<WidgetItem>): String {
@@ -245,10 +450,12 @@ object WidgetSnapshotStore {
                 .put("title", item.title)
                 .put("participant", item.participant.name)
                 .put("completed", item.completed)
+                .put("isRecurring", item.isRecurring)
             item.date?.let { obj.put("date", it.toString()) }
             item.start?.let { obj.put("start", it.toString()) }
             item.endDate?.let { obj.put("endDate", it.toString()) }
             item.end?.let { obj.put("end", it.toString()) }
+            item.originalDate?.let { obj.put("originalDate", it.toString()) }
             arr.put(obj)
         }
         return arr.toString()
@@ -264,16 +471,247 @@ object WidgetSnapshotStore {
                     val id = runCatching { UUID.fromString(obj.getString("id")) }.getOrNull() ?: continue
                     val participant = runCatching { Participant.valueOf(obj.getString("participant")) }.getOrNull() ?: continue
                     val title = obj.optString("title").takeIf { it.isNotBlank() } ?: continue
+                    val date = obj.optString("date").takeIf { it.isNotBlank() }?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+                    val originalDate = obj.optString("originalDate").takeIf { it.isNotBlank() }?.let { runCatching { LocalDate.parse(it) }.getOrNull() } ?: date
                     add(
                         WidgetItem(
                             id = id,
                             title = title,
                             participant = participant,
-                            date = obj.optString("date").takeIf { it.isNotBlank() }?.let { runCatching { LocalDate.parse(it) }.getOrNull() },
+                            date = date,
                             start = obj.optString("start").takeIf { it.isNotBlank() }?.let { runCatching { LocalTime.parse(it) }.getOrNull() },
                             endDate = obj.optString("endDate").takeIf { it.isNotBlank() }?.let { runCatching { LocalDate.parse(it) }.getOrNull() },
                             end = obj.optString("end").takeIf { it.isNotBlank() }?.let { runCatching { LocalTime.parse(it) }.getOrNull() },
-                            completed = obj.optBoolean("completed", false)
+                            completed = obj.optBoolean("completed", false),
+                            originalDate = originalDate,
+                            isRecurring = obj.optBoolean("isRecurring", false)
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun encodeEntries(entries: List<Entry>): String {
+        val arr = JSONArray()
+        for (entry in entries) {
+            val d = entry.details
+            val obj = JSONObject()
+                .put("id", entry.id.toString())
+                .put("title", d.title)
+                .put("participant", d.participant.name)
+                .put("creator", entry.creator.name)
+                .put("completed", entry.completed)
+                .put("revision", entry.revision)
+                .put("updatedAt", entry.updatedAt.toEpochMilli())
+            d.date?.let { obj.put("date", it.toString()) }
+            d.start?.let { obj.put("start", it.toString()) }
+            d.endDate?.let { obj.put("endDate", it.toString()) }
+            d.end?.let { obj.put("end", it.toString()) }
+            d.repeat?.let { rule ->
+                val rObj = JSONObject()
+                    .put("frequency", rule.frequency.name)
+                    .put("interval", rule.interval)
+                    .put("weekdays", JSONArray(rule.weekdays.map { it.name }))
+                rule.until?.let { rObj.put("until", it.toString()) }
+                obj.put("repeat", rObj)
+            }
+            arr.put(obj)
+        }
+        return arr.toString()
+    }
+
+    private fun decodeEntries(raw: String?): List<Entry> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val id = runCatching { UUID.fromString(obj.getString("id")) }.getOrNull() ?: continue
+                    val title = obj.optString("title").takeIf { it.isNotBlank() } ?: continue
+                    val participant = runCatching { Participant.valueOf(obj.getString("participant")) }.getOrNull() ?: continue
+                    val creator = runCatching { Participant.valueOf(obj.getString("creator")) }.getOrNull() ?: continue
+                    val repeat = obj.optJSONObject("repeat")?.let { rObj ->
+                        val freq = runCatching { RecurrenceFrequency.valueOf(rObj.getString("frequency")) }.getOrNull() ?: return@let null
+                        val interval = rObj.optInt("interval", 1)
+                        val wdArr = rObj.optJSONArray("weekdays")
+                        val weekdays = buildSet {
+                            if (wdArr != null) {
+                                for (j in 0 until wdArr.length()) {
+                                    runCatching { DayOfWeek.valueOf(wdArr.getString(j)) }.getOrNull()?.let(::add)
+                                }
+                            }
+                        }
+                        val until = rObj.optString("until").takeIf { it.isNotBlank() }?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+                        RecurrenceRule(freq, interval, weekdays, until)
+                    }
+                    val draft = Draft(
+                        title = title,
+                        participant = participant,
+                        date = obj.optString("date").takeIf { it.isNotBlank() }?.let { runCatching { LocalDate.parse(it) }.getOrNull() },
+                        start = obj.optString("start").takeIf { it.isNotBlank() }?.let { runCatching { LocalTime.parse(it) }.getOrNull() },
+                        endDate = obj.optString("endDate").takeIf { it.isNotBlank() }?.let { runCatching { LocalDate.parse(it) }.getOrNull() },
+                        end = obj.optString("end").takeIf { it.isNotBlank() }?.let { runCatching { LocalTime.parse(it) }.getOrNull() },
+                        repeat = repeat
+                    )
+                    if (draft.issue != null) continue
+                    add(
+                        Entry(
+                            details = draft,
+                            creator = creator,
+                            id = id,
+                            completed = obj.optBoolean("completed", false),
+                            revision = obj.optLong("revision", 1L).coerceAtLeast(1L),
+                            updatedAt = Instant.ofEpochMilli(obj.optLong("updatedAt", 0L))
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun encodeExceptions(exceptions: List<SeriesException>): String {
+        val arr = JSONArray()
+        for (ex in exceptions) {
+            val obj = JSONObject()
+                .put("seriesId", ex.seriesId.toString())
+                .put("originalDate", ex.originalDate.toString())
+                .put("skipped", ex.skipped)
+                .put("completed", ex.completed)
+                .put("revision", ex.revision)
+                .put("updatedAt", ex.updatedAt.toEpochMilli())
+            ex.overrideDetails?.let { d ->
+                val oObj = JSONObject()
+                    .put("title", d.title)
+                    .put("participant", d.participant.name)
+                d.date?.let { oObj.put("date", it.toString()) }
+                d.start?.let { oObj.put("start", it.toString()) }
+                d.endDate?.let { oObj.put("endDate", it.toString()) }
+                d.end?.let { oObj.put("end", it.toString()) }
+                obj.put("override", oObj)
+            }
+            arr.put(obj)
+        }
+        return arr.toString()
+    }
+
+    private fun decodeExceptions(raw: String?): List<SeriesException> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val seriesId = runCatching { UUID.fromString(obj.getString("seriesId")) }.getOrNull() ?: continue
+                    val origDate = runCatching { LocalDate.parse(obj.getString("originalDate")) }.getOrNull() ?: continue
+                    val overrideDraft = obj.optJSONObject("override")?.let { oObj ->
+                        val title = oObj.optString("title").takeIf { it.isNotBlank() } ?: return@let null
+                        val p = runCatching { Participant.valueOf(oObj.getString("participant")) }.getOrNull() ?: return@let null
+                        Draft(
+                            title = title,
+                            participant = p,
+                            date = oObj.optString("date").takeIf { it.isNotBlank() }?.let { runCatching { LocalDate.parse(it) }.getOrNull() },
+                            start = oObj.optString("start").takeIf { it.isNotBlank() }?.let { runCatching { LocalTime.parse(it) }.getOrNull() },
+                            endDate = oObj.optString("endDate").takeIf { it.isNotBlank() }?.let { runCatching { LocalDate.parse(it) }.getOrNull() },
+                            end = oObj.optString("end").takeIf { it.isNotBlank() }?.let { runCatching { LocalTime.parse(it) }.getOrNull() }
+                        ).takeIf { it.issue == null }
+                    }
+                    add(
+                        SeriesException(
+                            seriesId = seriesId,
+                            originalDate = origDate,
+                            skipped = obj.optBoolean("skipped", false),
+                            completed = obj.optBoolean("completed", false),
+                            overrideDetails = overrideDraft,
+                            revision = obj.optLong("revision", 1L).coerceAtLeast(1L),
+                            updatedAt = Instant.ofEpochMilli(obj.optLong("updatedAt", 0L))
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun encodeReminderMeta(map: Map<String, ReminderDisplayMeta>): String {
+        val obj = JSONObject()
+        map.forEach { (key, meta) ->
+            obj.put(
+                key,
+                JSONObject()
+                    .put("entryId", meta.entryId)
+                    .put("occurrenceDate", meta.occurrenceDate)
+                    .put("title", meta.title)
+                    .put("startTime", meta.startTime ?: "")
+                    .put("participant", meta.participant)
+            )
+        }
+        return obj.toString()
+    }
+
+    private fun decodeReminderMeta(raw: String?): Map<String, ReminderDisplayMeta> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return runCatching {
+            val obj = JSONObject(raw)
+            buildMap {
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val m = obj.optJSONObject(key) ?: continue
+                    put(
+                        key,
+                        ReminderDisplayMeta(
+                            entryId = m.optString("entryId"),
+                            occurrenceDate = m.optString("occurrenceDate"),
+                            title = m.optString("title"),
+                            startTime = m.optString("startTime").takeIf { it.isNotBlank() },
+                            participant = m.optString("participant")
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun encodeConflictActions(list: List<PersistedPendingConflictAction>): String {
+        val arr = JSONArray()
+        for (a in list) {
+            val obj = JSONObject()
+                .put("entryId", a.entryId.toString())
+                .put("baseRevision", a.baseRevision)
+                .put("kind", a.kind)
+                .put("done", a.done)
+            a.title?.let { obj.put("title", it) }
+            a.participant?.let { obj.put("participant", it.name) }
+            a.date?.let { obj.put("date", it.toString()) }
+            a.start?.let { obj.put("start", it.toString()) }
+            a.endDate?.let { obj.put("endDate", it.toString()) }
+            a.end?.let { obj.put("end", it.toString()) }
+            arr.put(obj)
+        }
+        return arr.toString()
+    }
+
+    private fun decodeConflictActions(raw: String?): List<PersistedPendingConflictAction> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val id = runCatching { UUID.fromString(obj.getString("entryId")) }.getOrNull() ?: continue
+                    add(
+                        PersistedPendingConflictAction(
+                            entryId = id,
+                            baseRevision = obj.optLong("baseRevision", 1L),
+                            kind = obj.optString("kind"),
+                            done = obj.optBoolean("done", false),
+                            title = obj.optString("title").takeIf { it.isNotBlank() },
+                            participant = obj.optString("participant").takeIf { it.isNotBlank() }?.let { runCatching { Participant.valueOf(it) }.getOrNull() },
+                            date = obj.optString("date").takeIf { it.isNotBlank() }?.let { runCatching { LocalDate.parse(it) }.getOrNull() },
+                            start = obj.optString("start").takeIf { it.isNotBlank() }?.let { runCatching { LocalTime.parse(it) }.getOrNull() },
+                            endDate = obj.optString("endDate").takeIf { it.isNotBlank() }?.let { runCatching { LocalDate.parse(it) }.getOrNull() },
+                            end = obj.optString("end").takeIf { it.isNotBlank() }?.let { runCatching { LocalTime.parse(it) }.getOrNull() }
                         )
                     )
                 }

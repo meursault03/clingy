@@ -5,6 +5,7 @@ import app.clingy.relationship.CoupleNames
 import app.clingy.relationship.DEFAULT_COUPLE_ZONE
 import app.clingy.relationship.HomeSpace
 import app.clingy.schedule.Agenda
+import app.clingy.schedule.SeriesException
 import app.clingy.widget.WidgetUpdater
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
@@ -12,6 +13,7 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.Source
 import java.time.Instant
 import java.time.LocalDate
@@ -38,6 +40,7 @@ object RemoteSyncEngine {
         val user = auth.currentUser
         if (user == null || user.isAnonymous) {
             WidgetSnapshotStore.clearSession(context)
+            ReminderScheduler.cancelAll(context)
             WidgetUpdater.updateAll(context)
             return false
         }
@@ -48,6 +51,7 @@ object RemoteSyncEngine {
         }.getOrElse { error ->
             if (error is FirebaseFirestoreException && error.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
                 WidgetSnapshotStore.clearSession(context)
+                ReminderScheduler.cancelAll(context)
                 WidgetUpdater.updateAll(context)
                 return false
             }
@@ -58,6 +62,7 @@ object RemoteSyncEngine {
 
         val dir = parseMemberDirectory(user.uid, accessDoc) ?: run {
             WidgetSnapshotStore.clearSession(context)
+            ReminderScheduler.cancelAll(context)
             WidgetUpdater.updateAll(context)
             return false
         }
@@ -78,25 +83,46 @@ object RemoteSyncEngine {
             val data = doc.data ?: return@mapNotNull null
             ActivityMapper.toDomain(doc.id, data, dir, pending = doc.metadata.hasPendingWrites())
         }
+
+        val exceptionsSnap = runCatching {
+            firestore.collectionGroup("exceptions").get(source).await()
+        }.getOrElse {
+            runCatching { firestore.collectionGroup("exceptions").get(Source.CACHE).await() }.getOrNull()
+        }
+        val exceptions = exceptionsSnap?.documents?.mapNotNull { doc ->
+            val data = doc.data ?: return@mapNotNull null
+            ExceptionMapper.toDomain(data, dir, pending = doc.metadata.hasPendingWrites())
+        }.orEmpty()
+
+        val agenda = Agenda(entries, exceptions)
         WidgetSnapshotStore.writeAuthorizedSnapshot(
             context = context,
-            agenda = Agenda(entries),
+            agenda = agenda,
             home = home,
             updatedAtMs = System.currentTimeMillis(),
             offline = activitiesSnap.metadata.isFromCache
         )
+        ReminderScheduler.reconcileFromSnapshot(context)
         WidgetUpdater.updateAll(context)
         flushPendingPushEvents(context)
         return true
     }
 
-    suspend fun toggleActivityCompletion(
+    suspend fun toggleOccurrenceCompletion(
         context: Context,
         entryId: UUID,
+        originalDate: LocalDate?,
+        isRecurring: Boolean,
         targetCompleted: Boolean
     ): Boolean {
         val nowMs = System.currentTimeMillis()
-        WidgetSnapshotStore.markItemCompletedOptimistically(context, entryId, targetCompleted, nowMs)
+        WidgetSnapshotStore.markItemCompletedOptimistically(
+            context = context,
+            id = entryId,
+            originalDate = originalDate,
+            completed = targetCompleted,
+            nowMs = nowMs
+        )
         WidgetUpdater.updateAll(context)
 
         val app = getOrInitApp(context) ?: return false
@@ -108,6 +134,42 @@ object RemoteSyncEngine {
             firestore.collection("shared").document("access").get().await()
         }.getOrNull() ?: return false
         val dir = parseMemberDirectory(user.uid, accessDoc) ?: return false
+
+        if (isRecurring && originalDate != null) {
+            val exRef = firestore.collection("activities")
+                .document(entryId.toString())
+                .collection("exceptions")
+                .document(originalDate.toString())
+            val existingDoc = runCatching { exRef.get(Source.DEFAULT).await() }.getOrNull()
+            val existing = existingDoc?.data?.let { ExceptionMapper.toDomain(it, dir) }
+            val nextEx = if (existing == null) {
+                SeriesException(
+                    seriesId = entryId,
+                    originalDate = originalDate,
+                    completed = targetCompleted,
+                    revision = 1L,
+                    updatedAt = Instant.ofEpochMilli(nowMs)
+                )
+            } else {
+                existing.copy(
+                    completed = targetCompleted,
+                    revision = existing.nextRevision(),
+                    updatedAt = Instant.ofEpochMilli(nowMs)
+                )
+            }
+            val event = PendingPushEvent(UUID.randomUUID().toString(), "agenda", nowMs)
+            WidgetSnapshotStore.enqueuePendingPush(context, event)
+            return try {
+                exRef.set(ExceptionMapper.toDocument(nextEx, dir)).await()
+                WidgetSnapshotStore.recordCommitSent(context, System.currentTimeMillis())
+                flushPendingPushEvents(context)
+                pullAndRefreshWidgets(context, preferServer = true)
+                true
+            } catch (_: Exception) {
+                pullAndRefreshWidgets(context, preferServer = true)
+                false
+            }
+        }
 
         val ref = firestore.collection("activities").document(entryId.toString())
         val currentDoc = runCatching { ref.get(Source.DEFAULT).await() }.getOrNull() ?: return false
@@ -173,7 +235,10 @@ object RemoteSyncEngine {
         val firestore = FirebaseFirestore.getInstance(app)
         val saved = runCatching {
             firestore.collection("preferences").document(user.uid)
-                .set(mapOf("fcmToken" to token, "fcmUpdatedAt" to System.currentTimeMillis()))
+                .set(
+                    mapOf("fcmToken" to token, "fcmUpdatedAt" to System.currentTimeMillis()),
+                    SetOptions.merge()
+                )
                 .await()
         }.isSuccess
         WidgetSnapshotStore.setFcmRegistered(context, saved)
@@ -186,7 +251,10 @@ object RemoteSyncEngine {
         val firestore = FirebaseFirestore.getInstance(app)
         runCatching {
             firestore.collection("preferences").document(user.uid)
-                .set(mapOf("fcmToken" to null, "fcmUpdatedAt" to System.currentTimeMillis()))
+                .set(
+                    mapOf("fcmToken" to null, "fcmUpdatedAt" to System.currentTimeMillis()),
+                    SetOptions.merge()
+                )
                 .await()
         }
         WidgetSnapshotStore.setFcmRegistered(context, false)

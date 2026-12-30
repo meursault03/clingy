@@ -84,7 +84,7 @@ private fun AgendaContent(model: AgendaModel, clock: Clock) {
         SpaceAccess.Checking -> CenteredMessage(stringResource(R.string.loading))
         SpaceAccess.SignedOut -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                Text(stringResource(R.string.app_name), fontSize = 36.sp, fontWeight = FontWeight.Black)
+                Text(stringResource(R.string.app_name), fontFamily = DisplayFont, fontSize = 36.sp, fontWeight = FontWeight.ExtraBold)
                 Button(onClick = {
                     scope.launch {
                         requestGoogleIdToken(context)?.let(model::signInWithGoogleIdToken)
@@ -112,10 +112,12 @@ private fun AgendaContent(model: AgendaModel, clock: Clock) {
                 screen.settingsOpen -> SettingsScreen(
                     screen = screen,
                     clock = clock,
+                    focusNotifications = screen.settingsFocusNotifications,
                     onClose = { model.openSettings(false) },
                     onSaveNames = model::updateNames,
                     onUpdateSinceDate = model::updateSinceDate,
                     onUpdateZoneId = model::updateZoneId,
+                    onUpdateNotificationPreferences = model::updateNotificationPreferences,
                     onRefreshNow = model::refreshNow,
                     onSignOut = model::signOut
                 )
@@ -125,21 +127,26 @@ private fun AgendaContent(model: AgendaModel, clock: Clock) {
                     names = screen.home.names,
                     update = model::edit,
                     save = model::save,
+                    requestSave = model::requestSave,
+                    requestDelete = model::requestDelete,
                     delete = model::delete,
-                    saveError = screen.saveError
+                    saveError = screen.saveError,
+                    saving = screen.saving
                 )
                 else -> Today(
                     screen = screen,
                     show = model::show,
                     edit = model::edit,
                     complete = model::complete,
+                    completeOccurrence = model::completeOccurrence,
                     clock = clock,
                     onOpenTab = model::openTab,
                     onChangeMonth = model::changeCalendarMonth,
                     onChangeFilter = model::setFilter,
                     onUpdateSinceDate = model::updateSinceDate,
                     onRefreshNow = model::refreshNow,
-                    onOpenSettings = { model.openSettings(true) }
+                    onOpenSettings = { focusNotifs -> model.openSettings(true, focusNotifs) },
+                    onUndoDelete = model::undoLastDelete
                 )
             }
             screen.conflict?.let { conflict ->

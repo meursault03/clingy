@@ -15,6 +15,7 @@ import app.clingy.data.WidgetSnapshotStore
 import app.clingy.relationship.CoupleNames
 import app.clingy.schedule.Participant
 import java.time.Instant
+import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -47,6 +48,8 @@ const val TAB_TODAY = "today"
 const val TAB_US = "us"
 
 val ACTIVITY_ID_KEY = ActionParameters.Key<String>("activity_id")
+val ORIGINAL_DATE_KEY = ActionParameters.Key<String>("original_date")
+val IS_RECURRING_KEY = ActionParameters.Key<Boolean>("is_recurring")
 val TARGET_DONE_KEY = ActionParameters.Key<Boolean>("target_done")
 
 private const val STALE_THRESHOLD_MS = 5 * 60 * 1000L
@@ -102,8 +105,17 @@ class ToggleWidgetActivityAction : ActionCallback {
     ) {
         val rawId = parameters[ACTIVITY_ID_KEY] ?: return
         val id = runCatching { UUID.fromString(rawId) }.getOrNull() ?: return
+        val originalDate = parameters[ORIGINAL_DATE_KEY]?.takeIf { it.isNotBlank() }
+            ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+        val isRecurring = parameters[IS_RECURRING_KEY] ?: false
         val targetDone = parameters[TARGET_DONE_KEY] ?: return
-        RemoteSyncEngine.toggleActivityCompletion(context.applicationContext, id, targetDone)
+        RemoteSyncEngine.toggleOccurrenceCompletion(
+            context = context.applicationContext,
+            entryId = id,
+            originalDate = originalDate,
+            isRecurring = isRecurring,
+            targetCompleted = targetDone
+        )
     }
 }
 

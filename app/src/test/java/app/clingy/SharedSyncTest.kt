@@ -2,6 +2,7 @@ package app.clingy
 
 import app.clingy.data.AgendaGateway
 import app.clingy.data.SyncDiagnostics
+import app.clingy.notifications.NotificationPreferences
 import app.clingy.relationship.HomeSpace
 import app.clingy.schedule.*
 import java.time.Clock
@@ -47,7 +48,7 @@ class SharedSyncTest {
         val modelB = AgendaModel(clock, deviceB)
 
         // Device A creates "Movie night" at 19:30 for Together
-        modelA.edit(Editor(null, Draft("Movie night", Participant.TOGETHER, day, LocalTime.of(19, 30))))
+        modelA.edit(Editor(original = null, draft = Draft("Movie night", Participant.TOGETHER, day, LocalTime.of(19, 30))))
         modelA.save()
 
         val seenByA = modelA.screen.value.visible.single()
@@ -57,7 +58,7 @@ class SharedSyncTest {
 
         // Hold B's stale snapshot (rev 1) while A edits time to 20:00 (rev 2)
         val staleB = seenByB
-        modelA.edit(Editor(seenByA, seenByA.details.copy(start = LocalTime.of(20, 0))))
+        modelA.edit(Editor(original = seenByA, draft = seenByA.details.copy(start = LocalTime.of(20, 0))))
         modelA.save()
         assertEquals(2L, modelA.screen.value.visible.single().revision)
 
@@ -97,7 +98,7 @@ class SharedSyncTest {
 
         // Device B goes offline and creates "Movie night" at 19:30 for Together
         deviceB1.setOffline(true)
-        modelB1.edit(Editor(null, Draft("Movie night", Participant.TOGETHER, day, LocalTime.of(19, 30))))
+        modelB1.edit(Editor(original = null, draft = Draft("Movie night", Participant.TOGETHER, day, LocalTime.of(19, 30))))
         modelB1.save()
         assertTrue(modelB1.screen.value.pendingSync)
         assertEquals("Movie night", modelB1.screen.value.visible.single().details.title)
@@ -125,19 +126,19 @@ class SharedSyncTest {
         val modelA = AgendaModel(clock, deviceA)
         val modelB = AgendaModel(clock, deviceB)
 
-        modelA.edit(Editor(null, Draft("Movie night", Participant.TOGETHER, day, LocalTime.of(19, 30))))
+        modelA.edit(Editor(original = null, draft = Draft("Movie night", Participant.TOGETHER, day, LocalTime.of(19, 30))))
         modelA.save()
         val entryB = modelB.screen.value.visible.single()
 
         // Device B goes offline and edits title to "Cinema night"
         deviceB.setOffline(true)
-        modelB.edit(Editor(entryB, entryB.details.copy(title = "Cinema night")))
+        modelB.edit(Editor(original = entryB, draft = entryB.details.copy(title = "Cinema night")))
         modelB.save()
         assertTrue(modelB.screen.value.pendingSync)
 
         // Meanwhile Device A deletes the activity online
         val entryA = modelA.screen.value.visible.single()
-        modelA.edit(Editor(entryA, entryA.details, deleting = true))
+        modelA.edit(Editor(original = entryA, draft = entryA.details))
         modelA.delete()
         assertTrue(modelA.screen.value.visible.isEmpty())
 
@@ -159,7 +160,7 @@ class SharedSyncTest {
         val server = FakeSharedServer()
         val deviceA = FakeDeviceGateway(server, clock, "uid-a", Participant.FIRST)
         val modelA = AgendaModel(clock, deviceA)
-        modelA.edit(Editor(null, Draft("Movie night", Participant.TOGETHER, day, LocalTime.of(19, 30))))
+        modelA.edit(Editor(original = null, draft = Draft("Movie night", Participant.TOGETHER, day, LocalTime.of(19, 30))))
         modelA.save()
         assertEquals(1, modelA.screen.value.visible.size)
 
@@ -240,6 +241,9 @@ private class FakeDeviceGateway(
 
     override val home: StateFlow<HomeSpace> = MutableStateFlow(HomeSpace()).asStateFlow()
     override val diagnostics: StateFlow<SyncDiagnostics> = MutableStateFlow(SyncDiagnostics()).asStateFlow()
+    override val notificationPreferences: StateFlow<NotificationPreferences> =
+        MutableStateFlow(NotificationPreferences()).asStateFlow()
+    override val activityReminders: StateFlow<Map<UUID, Int>> = MutableStateFlow(emptyMap<UUID, Int>()).asStateFlow()
 
     private val conflicts = MutableSharedFlow<SyncConflict>(extraBufferCapacity = 8)
     override val lateConflicts: SharedFlow<SyncConflict> = conflicts.asSharedFlow()
