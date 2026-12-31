@@ -71,20 +71,26 @@ fun buildMonthGrid(
     val trailingOffset = (6 - (((lastOfMonth.dayOfWeek.value - firstDayOfWeek.value) + 7) % 7))
     val gridEnd = lastOfMonth.plusDays(trailingOffset.toLong())
 
-    val expanded = scoped.occurrencesIn(gridStart, gridEnd).filter { it.matches(filter) }
-
-    val cells = mutableListOf<CalendarDayCell>()
-    var cursor = gridStart
-    while (!cursor.isAfter(gridEnd)) {
-        val dayOccurrences = expanded.filter { it.occursOn(cursor) }
-        cells += CalendarDayCell(
-            date = cursor,
-            inMonth = YearMonth.from(cursor) == month,
-            activityCount = dayOccurrences.size,
-            hasTogether = dayOccurrences.any { it.effectiveDetails.participant == Participant.TOGETHER },
-            hasOpen = dayOccurrences.any { !it.completed }
-        )
-        cursor = cursor.plusDays(1)
+    val count = IntArray((gridEnd.toEpochDay() - gridStart.toEpochDay()).toInt() + 1)
+    val together = BooleanArray(count.size)
+    val open = BooleanArray(count.size)
+    for (occurrence in scoped.occurrencesIn(gridStart, gridEnd)) {
+        if (!occurrence.matches(filter)) continue
+        val details = occurrence.effectiveDetails
+        val first = details.date ?: continue
+        val last = minOf(details.endDate ?: first, gridEnd)
+        var day = maxOf(first, gridStart)
+        while (day <= last && occurrence.occursOn(day)) {
+            val index = (day.toEpochDay() - gridStart.toEpochDay()).toInt()
+            count[index]++
+            if (details.participant == Participant.TOGETHER) together[index] = true
+            if (!occurrence.completed) open[index] = true
+            day = day.plusDays(1)
+        }
+    }
+    val cells = count.indices.map { index ->
+        val day = gridStart.plusDays(index.toLong())
+        CalendarDayCell(day, YearMonth.from(day) == month, count[index], together[index], open[index])
     }
 
     return CalendarMonthGrid(

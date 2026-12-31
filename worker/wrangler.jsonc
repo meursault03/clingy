@@ -10,6 +10,7 @@
     }
   },
   "vars": {
+    "GITHUB_REPOSITORY": "meursault03/clingy",
     "FIREBASE_PROJECT_ID": "clingy-4cf00"
   }
 }

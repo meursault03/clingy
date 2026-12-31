@@ -56,13 +56,14 @@ data class SyncConflict(
 ) {
     fun canRetry(agenda: Agenda): Boolean {
         if (latest == null || latest.isDeleted) return action is ConflictAction.SaveDraft
+        if (!latest.details.participant.allows(Participant.FIRST)) return false
         val target = action.target
         if (target == null) return (action.base.details.repeat == null) == (latest.details.repeat == null)
         val occurrence = target.resolve(agenda, latest) ?: return false
         if (target.scope == EditScope.THIS_AND_FOLLOWING && latest.details.date == target.date &&
             action.base.details.date != target.date
         ) return false
-        return occurrence.exception?.skipped != true || action is ConflictAction.SaveDraft
+        return occurrence.allows(Participant.FIRST) && (occurrence.exception?.skipped != true || action is ConflictAction.SaveDraft)
     }
 }
 

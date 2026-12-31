@@ -233,6 +233,7 @@ service cloud.firestore {
         && request.resource.data.deletedAt == null;
       allow update: if isAuthorized()
         && validActivity(request.resource.data)
+        && request.auth.uid in resource.data.participants
         && resource.data.deletedAt == null
         && (resource.data.get('repeat', null) == null || 'repeat' in request.resource.data)
         && request.resource.data.createdBy == resource.data.createdBy
@@ -240,11 +241,22 @@ service cloud.firestore {
       allow delete: if false;
 
       match /exceptions/{originalDate} {
+        function canEditSeries() {
+          let path = /databases/$(database)/documents/activities/$(activityId);
+          let parent = getAfter(path).data;
+          return parent.deletedAt == null && parent.get('repeat', null) != null
+            && request.auth.uid in parent.participants
+            && (!exists(path) || request.auth.uid in get(path).data.participants);
+        }
+
         allow read: if isAuthorized();
         allow create: if isAuthorized()
+          && canEditSeries()
           && validException(request.resource.data, activityId, originalDate)
           && request.resource.data.revision == 1;
         allow update: if isAuthorized()
+          && (resource.data.get('override', null) == null || request.auth.uid in resource.data.override.participants)
+          && canEditSeries()
           && validException(request.resource.data, activityId, originalDate)
           && request.resource.data.revision == resource.data.revision + 1;
         allow delete: if false;

@@ -3,6 +3,8 @@ package app.clingy
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -23,6 +25,7 @@ import java.time.format.FormatStyle
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -152,5 +155,40 @@ class ActivityEditorTest {
         assertEquals(original.id, moved.id)
         assertEquals("Sunset coffee", moved.details.title)
         assertEquals(newDate, moved.details.date)
+    }
+
+    @Test fun dailyRoutineUsesSelectedDayAndResetsEveryMorning() {
+        val model = AgendaModel(fixedClock, Agenda())
+        composeRule.setContent {
+            ClingyTheme {
+                val screen by model.screen.collectAsState()
+                val editor = screen.editor
+                if (editor == null) {
+                    Today(screen, model::show, model::edit, model::complete, model::completeOccurrence,
+                        fixedClock, model::openTab)
+                } else {
+                    ActivityEditor(editor, screen.today, update = model::edit, save = model::save,
+                        requestSave = model::requestSave, requestDelete = model::requestDelete, delete = model::delete)
+                }
+            }
+        }
+        composeRule.onNodeWithContentDescription("Previous day").performClick()
+        composeRule.onNodeWithText("Yesterday").assertExists()
+        composeRule.onNodeWithContentDescription("Add activity").performClick()
+        composeRule.onNode(hasSetTextAction()).performTextInput("Guitar")
+        composeRule.onNodeWithText("Daily routine").performScrollTo().performClick()
+        composeRule.onNodeWithText("Save").performClick()
+        composeRule.onNodeWithContentDescription("Complete Guitar").performClick()
+        composeRule.onNodeWithContentDescription("Next day").performClick()
+        composeRule.onNodeWithContentDescription("Complete Guitar").assertExists()
+        composeRule.onNodeWithContentDescription("Next day").performClick()
+        composeRule.onNodeWithText("Tomorrow").assertExists()
+        composeRule.onAllNodesWithText("Today")[0].performClick()
+        composeRule.runOnIdle {
+            val state = model.screen.value
+            assertEquals(state.today, state.date)
+            assertTrue(state.agenda.occurrencesOn(state.today.minusDays(1)).single().completed)
+            assertFalse(state.visibleOccurrences.single().completed)
+        }
     }
 }

@@ -171,4 +171,17 @@ class AgendaModelTest {
         assertTrue(updated?.completed == true)
         assertEquals(edit.copy(repeat = null), updated?.overrideDetails)
     }
+
+    @Test fun partnerRoutineIsReadOnlyEvenWhenCreatedByMe() {
+        val draft = Draft("Guitar", Participant.SECOND, date = screen.today, repeat = RecurrenceRule(RecurrenceFrequency.DAILY))
+        val agenda = Agenda().save(draft, actor = Participant.FIRST)
+        model = AgendaModel(clock, agenda)
+        val occ = screen.visibleOccurrences.single()
+        model.completeOccurrence(occ, true)
+        model.edit(Editor(occ.entry, occ, draft.copy(title = "Change")))
+        model.save(EditScope.THIS_ONLY)
+        model.delete(EditScope.ENTIRE_SERIES)
+        assertEquals(agenda, screen.agenda)
+        assertTrue(screen.saveError)
+    }
 }

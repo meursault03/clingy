@@ -7,6 +7,7 @@ import app.clingy.notifications.noticeFor
 import app.clingy.relationship.CoupleNames
 import app.clingy.relationship.DEFAULT_COUPLE_ZONE
 import app.clingy.relationship.HomeSpace
+import app.clingy.schedule.Participant
 import app.clingy.schedule.Agenda
 import app.clingy.schedule.SeriesException
 import app.clingy.widget.WidgetUpdater
@@ -129,15 +130,6 @@ object RemoteSyncEngine {
         targetCompleted: Boolean
     ): Boolean {
         val nowMs = System.currentTimeMillis()
-        WidgetSnapshotStore.markItemCompletedOptimistically(
-            context = context,
-            id = entryId,
-            originalDate = originalDate,
-            completed = targetCompleted,
-            nowMs = nowMs
-        )
-        WidgetUpdater.updateAll(context)
-
         val app = getOrInitApp(context) ?: return false
         val user = FirebaseAuth.getInstance(app).currentUser ?: return false
         if (user.isAnonymous) return false
@@ -148,6 +140,16 @@ object RemoteSyncEngine {
         }.getOrNull() ?: return false
         val dir = parseMemberDirectory(user.uid, accessDoc) ?: return false
 
+        val ref = firestore.collection("activities").document(entryId.toString())
+        val currentDoc = runCatching { ref.get(Source.DEFAULT).await() }.getOrNull() ?: return false
+        val currentData = currentDoc.data ?: return false
+        val base = ActivityMapper.toDomain(currentDoc.id, currentData, dir, pending = false) ?: return false
+        if (base.isDeleted || !base.details.participant.allows(Participant.FIRST) ||
+            isRecurring != (base.details.repeat != null) || (isRecurring && originalDate == null)
+        ) {
+            pullAndRefreshWidgets(context, preferServer = true)
+            return false
+        }
         if (isRecurring && originalDate != null) {
             val exRef = firestore.collection("activities")
                 .document(entryId.toString())
@@ -155,6 +157,7 @@ object RemoteSyncEngine {
                 .document(originalDate.toString())
             val existingDoc = runCatching { exRef.get(Source.DEFAULT).await() }.getOrNull()
             val existing = existingDoc?.data?.let { ExceptionMapper.toDomain(it, dir) }
+            if (existing?.skipped == true || existing?.overrideDetails?.participant == Participant.SECOND) return false
             val nextEx = if (existing == null) {
                 SeriesException(
                     seriesId = entryId,
@@ -179,19 +182,12 @@ object RemoteSyncEngine {
                 pullAndRefreshWidgets(context, preferServer = true)
                 true
             } catch (_: Exception) {
+                WidgetSnapshotStore.removePendingPush(context, event.eventId)
                 pullAndRefreshWidgets(context, preferServer = true)
                 false
             }
         }
 
-        val ref = firestore.collection("activities").document(entryId.toString())
-        val currentDoc = runCatching { ref.get(Source.DEFAULT).await() }.getOrNull() ?: return false
-        val currentData = currentDoc.data ?: return false
-        val base = ActivityMapper.toDomain(currentDoc.id, currentData, dir, pending = false) ?: return false
-        if (base.isDeleted) {
-            pullAndRefreshWidgets(context, preferServer = true)
-            return false
-        }
         val next = base.copy(
             completed = targetCompleted,
             revision = base.nextRevision(),
@@ -215,6 +211,7 @@ object RemoteSyncEngine {
             pullAndRefreshWidgets(context, preferServer = true)
             true
         } catch (_: Exception) {
+            WidgetSnapshotStore.removePendingPush(context, event.eventId)
             pullAndRefreshWidgets(context, preferServer = true)
             false
         }

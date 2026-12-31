@@ -252,7 +252,20 @@ class VisualCaptureTest {
     @Test fun recordDuoIdle25Seconds() {
         mount(sampleAgenda(dense = false), startTab = AppTab.US)
         ui.waitForIdle()
-        Thread.sleep(25_000)
+        // Compose's test clock would otherwise freeze during the recording.
+        ui.mainClock.autoAdvance = false
+        try {
+            val start = android.os.SystemClock.elapsedRealtime()
+            var elapsed = 0L
+            while (elapsed < 25_000L) {
+                Thread.sleep(16)
+                val now = android.os.SystemClock.elapsedRealtime() - start
+                ui.mainClock.advanceTimeBy(now - elapsed, ignoreFrameDuration = true)
+                elapsed = now
+            }
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
     }
 
     @Test fun recordDuoHugRecovery() {

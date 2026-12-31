@@ -261,6 +261,7 @@ private fun ExpandedItemRow(context: Context, item: WidgetItem, snapshot: Widget
                 maxLines = 1
             )
         }
+        if (!item.editable) return@Row
         Spacer(GlanceModifier.width(6.dp))
         Box(
             modifier = GlanceModifier

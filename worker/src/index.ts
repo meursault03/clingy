@@ -1,3 +1,4 @@
+import { appUpdate } from "./updates.ts";
 import {
   buildSilentSyncPayload,
   deriveRecipient,
@@ -9,6 +10,8 @@ import {
 } from "./firebase.ts";
 
 export interface RelayEnv {
+  GITHUB_RELEASE_TOKEN?: string;
+  GITHUB_REPOSITORY?: string;
   FIREBASE_PROJECT_ID: string;
   FIREBASE_CLIENT_EMAIL: string;
   FIREBASE_PRIVATE_KEY: string;
@@ -47,7 +50,8 @@ export async function handleRelayRequest(
   if (request.method === "GET" && url.pathname === "/health") {
     return json(200, { ok: true });
   }
-  if (request.method !== "POST" || url.pathname !== "/notify") {
+  const update = request.method === "GET" && (url.pathname === "/updates" || url.pathname === "/updates/apk");
+  if (!update && (request.method !== "POST" || url.pathname !== "/notify")) {
     return json(404, { error: "not_found" });
   }
 
@@ -71,27 +75,6 @@ export async function handleRelayRequest(
     return json(429, { error: "rate_limited" });
   }
 
-  let body: { eventId?: unknown; kind?: unknown };
-  try {
-    const raw = await request.text();
-    if (raw.length > 1024) return json(413, { error: "payload_too_large" });
-    body = JSON.parse(raw) as { eventId?: unknown; kind?: unknown };
-  } catch {
-    return json(400, { error: "invalid_json" });
-  }
-
-  const eventId = typeof body.eventId === "string" ? body.eventId.trim() : "";
-  const kind = typeof body.kind === "string" ? body.kind.trim() : "";
-  if (eventId.length < 1 || eventId.length > 128 || !ALLOWED_KINDS.has(kind)) {
-    return json(400, { error: "invalid_fields" });
-  }
-
-  const duplicate = await deps.checkAndMarkDedupe(eventId);
-  if (duplicate) {
-    deps.log({ event: "duplicate_ignored", kind });
-    return json(200, { status: "deduplicated" });
-  }
-
   let accessToken: string;
   try {
     accessToken = await deps.getAccessToken(env, nowSec);
@@ -113,6 +96,35 @@ export async function handleRelayRequest(
   if (!recipientUid) {
     deps.log({ event: "unauthorized_member" });
     return json(403, { error: "forbidden" });
+  }
+
+  if (update) {
+    try {
+      return await appUpdate(url, env, deps.fetchFn);
+    } catch {
+      return json(502, { error: "update_unavailable" });
+    }
+  }
+
+  let body: { eventId?: unknown; kind?: unknown };
+  try {
+    const raw = await request.text();
+    if (raw.length > 1024) return json(413, { error: "payload_too_large" });
+    body = JSON.parse(raw) as { eventId?: unknown; kind?: unknown };
+  } catch {
+    return json(400, { error: "invalid_json" });
+  }
+
+  const eventId = typeof body.eventId === "string" ? body.eventId.trim() : "";
+  const kind = typeof body.kind === "string" ? body.kind.trim() : "";
+  if (eventId.length < 1 || eventId.length > 128 || !ALLOWED_KINDS.has(kind)) {
+    return json(400, { error: "invalid_fields" });
+  }
+
+  const duplicate = await deps.checkAndMarkDedupe(eventId);
+  if (duplicate) {
+    deps.log({ event: "duplicate_ignored", kind });
+    return json(200, { status: "deduplicated" });
   }
 
   const prefRes = await deps.fetchFn(`${firestoreBase}/preferences/${encodeURIComponent(recipientUid)}`, {

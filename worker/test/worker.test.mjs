@@ -172,3 +172,53 @@ describe("Worker relay ADR 03", () => {
     assert.equal(payload.message.data.type, "sync");
   });
 });
+
+describe("private APK updates", () => {
+  const env = { ...ENV, GITHUB_REPOSITORY: "example/app", GITHUB_RELEASE_TOKEN: "fixture" };
+  const digest = "a".repeat(64);
+  const request = (path = "", user = "valid-a") => new Request("https://example.test/updates" + path, {
+    headers: { Authorization: "Bearer " + user }
+  });
+  const release = (version, suffix = "release") => ({
+    tag_name: "v" + version, prerelease: true, draft: false,
+    assets: [{ id: 5, name: "clingy-" + version + "-" + suffix + ".apk", size: 3,
+      digest: "sha256:" + digest, state: "uploaded" }]
+  });
+  function setup(releases, location = "https://release-assets.githubusercontent.com/example") {
+    const base = createDeps();
+    return createDeps({ fetchFn: async (url, init) => {
+      if (String(url).includes("firestore.googleapis.com")) return base.deps.fetchFn(url, init);
+      if (String(url).startsWith("https://api.github.com/")) {
+        assert.equal(init.redirect, "manual");
+        assert.equal(init.headers.Authorization, "Bearer fixture");
+        if (String(url).endsWith("/assets/5")) return Response.redirect(location);
+        return Response.json(releases);
+      }
+      assert.equal(String(url), location);
+      assert.equal(init.headers, undefined);
+      return new Response("apk");
+    }}).deps;
+  }
+
+  it("authenticates membership before contacting GitHub", async () => {
+    const { deps } = createDeps();
+    for (const [user, status] of [["bad", 401], ["valid-third", 403], ["valid-a", 503]]) {
+      assert.equal((await handleRelayRequest(request("/apk", user), ENV, deps)).status, status);
+    }
+  });
+  it("selects a signed release by version, never a draft, debug or unsigned APK", async () => {
+    const deps = setup([release("0.9.0"), release("0.10.0"), release("0.11.0", "debug"),
+      release("0.12.0", "release-unsigned"), { ...release("0.13.0"), draft: true }]);
+    const metadata = await handleRelayRequest(request(), env, deps);
+    assert.equal((await metadata.json()).code, 100000);
+    assert.equal((await handleRelayRequest(request("/apk?sha256=old"), env, setup([release("0.10.0")]))).status, 409);
+    const apk = await handleRelayRequest(request("/apk?sha256=" + digest), env, deps);
+    assert.equal(await apk.text(), "apk");
+    assert.equal(apk.headers.get("cache-control"), "private, no-store");
+  });
+  it("rejects untrusted redirects and handles an empty channel", async () => {
+    assert.equal((await handleRelayRequest(request(), env, setup([]))).status, 204);
+    const deps = setup([release("0.4.0")], "https://example.org/asset");
+    assert.equal((await handleRelayRequest(request("/apk?sha256=" + digest), env, deps)).status, 502);
+  });
+});

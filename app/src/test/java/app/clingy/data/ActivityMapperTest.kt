@@ -102,4 +102,17 @@ class ActivityMapperTest {
         assertNull(ActivityMapper.toDomain(entry.id.toString(), doc + ("createdBy" to "uid-intruder"), dir))
         assertNull(ActivityMapper.toDomain(entry.id.toString(), doc + ("revision" to 0L), dir))
     }
+
+    @Test fun dailySummaryStorageDoesNotDependOnDeviceDigits() {
+        val previous = java.util.Locale.getDefault()
+        try {
+            java.util.Locale.setDefault(java.util.Locale.forLanguageTag("ar-EG"))
+            val prefs = NotificationPreferences(dailySummaryTime = LocalTime.of(7, 45))
+            val doc = NotificationPreferencesMapper.toDocument(prefs, emptyMap(), 1000L)
+            assertEquals("07:45", doc["dailySummaryTime"])
+            assertEquals(prefs, NotificationPreferencesMapper.toPreferences(doc))
+        } finally {
+            java.util.Locale.setDefault(previous)
+        }
+    }
 }

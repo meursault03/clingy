@@ -356,6 +356,7 @@ class FirebaseAgendaGateway(
     }
 
     override suspend fun update(base: Entry, draft: Draft): WriteResult {
+        if (!base.details.participant.allows(Participant.FIRST)) return WriteResult.Failed(FailureReason.UNAUTHORIZED)
         if (draft.issue != null) return WriteResult.Failed(FailureReason.INVALID)
         val dir = directory ?: return WriteResult.Failed(FailureReason.UNAUTHORIZED)
         val next = base.copy(
@@ -369,6 +370,7 @@ class FirebaseAgendaGateway(
     }
 
     override suspend fun setCompleted(base: Entry, done: Boolean): WriteResult {
+        if (!base.details.participant.allows(Participant.FIRST)) return WriteResult.Failed(FailureReason.UNAUTHORIZED)
         val dir = directory ?: return WriteResult.Failed(FailureReason.UNAUTHORIZED)
         val next = base.copy(
             completed = done,
@@ -381,6 +383,7 @@ class FirebaseAgendaGateway(
     }
 
     override suspend fun delete(base: Entry): WriteResult {
+        if (!base.details.participant.allows(Participant.FIRST)) return WriteResult.Failed(FailureReason.UNAUTHORIZED)
         val dir = directory ?: return WriteResult.Failed(FailureReason.UNAUTHORIZED)
         val now = clock.instant()
         val next = base.copy(
@@ -394,6 +397,7 @@ class FirebaseAgendaGateway(
     }
 
     override suspend fun setOccurrenceCompleted(occurrence: Occurrence, done: Boolean): WriteResult {
+        if (!occurrence.allows(Participant.FIRST)) return WriteResult.Failed(FailureReason.UNAUTHORIZED)
         if (!occurrence.isRecurring || occurrence.originalDate == null) {
             return setCompleted(occurrence.entry, done)
         }
@@ -421,6 +425,7 @@ class FirebaseAgendaGateway(
     }
 
     override suspend fun updateOccurrence(occurrence: Occurrence, draft: Draft, scope: EditScope): WriteResult {
+        if (!occurrence.allows(Participant.FIRST)) return WriteResult.Failed(FailureReason.UNAUTHORIZED)
         if (occurrence.isRecurring && occurrence.originalDate == null) return WriteResult.Failed(FailureReason.INVALID)
         if (!occurrence.isRecurring || occurrence.originalDate == null || scope == EditScope.ENTIRE_SERIES) {
             return update(occurrence.entry, occurrence.seriesDraft(draft))
@@ -490,6 +495,7 @@ class FirebaseAgendaGateway(
     }
 
     override suspend fun deleteOccurrence(occurrence: Occurrence, scope: EditScope): WriteResult {
+        if (!occurrence.allows(Participant.FIRST)) return WriteResult.Failed(FailureReason.UNAUTHORIZED)
         if (occurrence.isRecurring && occurrence.originalDate == null) return WriteResult.Failed(FailureReason.INVALID)
         if (!occurrence.isRecurring || occurrence.originalDate == null || scope == EditScope.ENTIRE_SERIES) {
             return delete(occurrence.entry)

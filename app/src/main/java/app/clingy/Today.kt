@@ -150,6 +150,7 @@ fun Today(
         edit(Editor(original = null, occurrence = null, draft = Draft(date = defaultDate)))
     }
     val colors = MaterialTheme.colorScheme
+    val currentAgenda by rememberUpdatedState(screen.agenda)
     val toggleWithUndo: (Occurrence, Boolean) -> Unit = { occ, done ->
         completeOccurrence(occ, done)
         snack.currentSnackbarData?.dismiss()
@@ -157,7 +158,7 @@ fun Today(
             val message = if (done) completed else reopened
             val result = snack.showSnackbar(message, undo, duration = SnackbarDuration.Short)
             if (result == SnackbarResult.ActionPerformed) {
-                completeOccurrence(occ.copy(completed = done), !done)
+                currentAgenda.completedVersion(occ, done)?.let { completeOccurrence(it, !done) }
             }
         }
     }
@@ -247,6 +248,14 @@ fun Today(
 }
 
 @Composable
+private fun DayArrow(label: Int, glyph: String, onClick: () -> Unit) {
+    val description = stringResource(label)
+    IconButton(onClick, Modifier.size(48.dp).semantics { contentDescription = description }) {
+        Text(glyph, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
 private fun TodayListContent(
     screen: Screen,
     show: (LocalDate?) -> Unit,
@@ -258,6 +267,13 @@ private fun TodayListContent(
     onOpenSettings: () -> Unit
 ) {
     val day = screen.date
+    var choosingDate by remember { mutableStateOf(false) }
+    if (choosingDate && day != null) {
+        ClingyDatePickerDialog(day, onDismiss = { choosingDate = false }) {
+            choosingDate = false
+            show(it)
+        }
+    }
     val colors = MaterialTheme.colorScheme
     val large = LocalDensity.current.fontScale > 1.3f
     val reducedMotion = rememberReducedMotion()
@@ -265,7 +281,7 @@ private fun TodayListContent(
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val artHeight = minOf(158.dp, maxHeight * 0.21f)
         val art = maxHeight >= 540.dp && !large && day != null
-        val todayState = screen.todayState
+        val todayState = remember(screen) { screen.todayState }
         LazyColumn(Modifier.fillMaxSize()) {
             item {
                 Row(
@@ -275,7 +291,9 @@ private fun TodayListContent(
                     val heading = when (day) {
                         null -> R.string.anytime
                         screen.today -> R.string.today
-                        else -> R.string.calendar
+                        screen.today.minusDays(1) -> R.string.yesterday
+                        screen.today.plusDays(1) -> R.string.tomorrow
+                        else -> R.string.agenda_day
                     }
                     Text(
                         stringResource(heading),
@@ -286,13 +304,8 @@ private fun TodayListContent(
                         letterSpacing = (-0.025).em,
                         fontWeight = FontWeight.ExtraBold
                     )
-                    if (day != null && !large) {
-                        Text(
-                            day.label(),
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
-                            style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum")
-                        )
+                    if (day != null && day != screen.today && !large) {
+                        TextButton(onClick = { show(screen.today) }) { Text(stringResource(R.string.today)) }
                     }
                     val settingsDesc = stringResource(R.string.settings)
                     IconButton(
@@ -302,24 +315,15 @@ private fun TodayListContent(
                         Text("⚙", fontSize = 20.sp)
                     }
                 }
-                if (large && day != null) {
-                    Text(day.label(), Modifier.padding(start = 10.dp, bottom = 4.dp), style = MaterialTheme.typography.bodyMedium)
-                }
-                if (screen.pendingSync) {
-                    Text(
-                        stringResource(R.string.waiting_to_sync),
-                        Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
-                        color = colors.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
-                if (screen.saveError) {
-                    Text(
-                        stringResource(R.string.save_failed),
-                        Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
-                        color = colors.error,
-                        style = MaterialTheme.typography.bodySmall
-                    )
+                if (day != null) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        DayArrow(R.string.previous_day, "‹") { show(day.minusDays(1)) }
+                        TextButton(modifier = Modifier.weight(1f), onClick = { choosingDate = true }) {
+                            val label = if (day.year == screen.today.year) day.label() else "${day.label()}, ${day.year}"
+                            Text(label, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        }
+                        DayArrow(R.string.next_day, "›") { show(day.plusDays(1)) }
+                    }
                 }
                 if (art) {
                     SofaScene(Modifier.fillMaxWidth().height(artHeight).padding(horizontal = 10.dp))
@@ -557,7 +561,7 @@ internal fun ActivityRow(
         ) {
             Row(
                 Modifier.weight(1f)
-                    .clickable(onClick = edit)
+                    .clickable(enabled = occurrence.allows(Participant.FIRST), onClick = edit)
                     .heightIn(min = 76.dp)
                     .padding(horizontal = 12.dp, vertical = 10.dp)
                     .graphicsLayer { alpha = contentAlpha },
@@ -632,11 +636,11 @@ internal fun ActivityRow(
             val action = stringResource(if (occurrence.completed) R.string.reopen else R.string.complete, item.title)
             Box(
                 Modifier.padding(end = 6.dp).size(48.dp)
-                    .toggleable(occurrence.completed, role = Role.Checkbox) { done ->
+                    .toggleable(occurrence.completed, enabled = occurrence.allows(Participant.FIRST), role = Role.Checkbox) { done ->
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         toggle(done)
                     }
-                    .semantics { contentDescription = action },
+                    .semantics { if (occurrence.allows(Participant.FIRST)) contentDescription = action },
                 contentAlignment = Alignment.Center
             ) {
                 Box(
@@ -644,7 +648,7 @@ internal fun ActivityRow(
                         .graphicsLayer { scaleX = checkScale; scaleY = checkScale }
                         .size(23.dp)
                         .background(checkFill, CircleShape)
-                        .border(2.dp, ink, CircleShape),
+                        .border(2.dp, if (occurrence.allows(Participant.FIRST)) ink else Color.Transparent, CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
                     if (occurrence.completed) {

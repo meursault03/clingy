@@ -223,7 +223,7 @@ object NotificationPreferencesMapper {
         "notifyTogetherEdit" to prefs.notifyTogetherEdit,
         "remindersEnabled" to prefs.remindersEnabled,
         "dailySummaryEnabled" to prefs.dailySummaryEnabled,
-        "dailySummaryTime" to String.format("%02d:%02d", prefs.dailySummaryTime.hour, prefs.dailySummaryTime.minute),
+        "dailySummaryTime" to String.format(java.util.Locale.ROOT, "%02d:%02d", prefs.dailySummaryTime.hour, prefs.dailySummaryTime.minute),
         "notifyAffection" to prefs.notifyAffection,
         "defaultReminderMinutes" to prefs.defaultReminderMinutes,
         "hideLockScreenDetails" to prefs.hideLockScreenDetails,

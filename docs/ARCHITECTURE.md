@@ -42,3 +42,13 @@ Referências técnicas
 - https://firebase.google.com/docs/firestore/quotas
 - https://firebase.google.com/docs/cloud-messaging/server-environment
 - https://developer.android.com/develop/ui/compose/glance/glance-app-widget
+
+### Permissões da agenda e atualizações
+
+RF02 mantém a leitura compartilhada. As escritas usam os participantes já gravados,
+inclusive quando alguém tenta mudar o responsável. Uma ocorrência exige permissão
+na série e na atribuição individual existente. A autorização final é do Firestore.
+Publicar as regras separadamente para que clientes antigos também respeitem RF02.
+
+O canal opcional de atualização usa o Worker autenticado e a instalação confirmada
+pelo Android. A configuração e os requisitos de assinatura estão em `worker/README.md`.

@@ -234,4 +234,19 @@
     <string name="notice_changed">Shared activity changed</string>
     <string name="conflict_scope_changed">The original scope is no longer available. Keep latest to discard your change.</string>
     <string name="edit_copy">Edit as new</string>
+    <string name="yesterday">Yesterday</string>
+    <string name="tomorrow">Tomorrow</string>
+    <string name="agenda_day">Agenda</string>
+    <string name="previous_day">Previous day</string>
+    <string name="daily_routine">Daily routine</string>
+    <string name="updates_section">App updates</string>
+    <string name="installed_version">Installed version %1$s</string>
+    <string name="update_unconfigured">Updates are unavailable in this build.</string>
+    <string name="no_update">No newer version available.</string>
+    <string name="update_permission">Allow installs from clingy in Android settings, then return and tap Download again.</string>
+    <string name="update_failed">Could not verify the update. Check your connection and try again.</string>
+    <string name="checking_update">Checking…</string>
+    <string name="downloading_update">Downloading…</string>
+    <string name="check_updates">Check for updates</string>
+    <string name="install_update">Download %1$s and install</string>
 </resources>

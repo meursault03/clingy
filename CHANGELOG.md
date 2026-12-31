@@ -6,6 +6,12 @@ Versioning follows [Semantic Versioning 2.0.0](https://semver.org/):
 - `1.0.0` — first stable release.
 - Android `versionCode` is derived monotonically as `major * 1_000_000 + minor * 10_000 + patch * 100`.
 
+## [0.3.1] - 2026-12-31
+- Browse days from Today, pick a date and create daily routines with independent checkboxes.
+- Restrict individual task changes to the assignee in the app, widget and Firestore rules. Both partners can still change shared tasks.
+- Refine eyelids, reduce calendar work and fix completion undo after revision changes.
+- Check for signed releases through the authenticated Worker. Android asks for confirmation before installation.
+
 ## [0.3.0] - 2026-12-29
 ### Added
 - Pure Kotlin recurrence domain (`app.clingy.schedule.Recurrence.kt`): daily, multi-weekday weekly, monthly, and yearly rules with positive intervals and optional inclusive `until` dates, bounded-window expansion (no unbounded occurrence generation), Jan 31 / Feb 29 skip rules, overnight recurring spans, independent occurrence completion/editing/moving/skipping, and atomic "this and following" series split with exception migration.

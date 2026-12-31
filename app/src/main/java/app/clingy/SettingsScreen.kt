@@ -440,6 +440,9 @@ fun SettingsScreen(
         HorizontalDivider(color = colors.outline.copy(alpha = 0.3f))
         Spacer(Modifier.height(16.dp))
 
+        SectionHeader(stringResource(R.string.updates_section))
+        AppUpdateSection()
+        Spacer(Modifier.height(22.dp))
         SectionHeader(stringResource(R.string.account_section))
         Spacer(Modifier.height(8.dp))
         TextButton(

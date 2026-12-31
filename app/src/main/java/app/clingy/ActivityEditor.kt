@@ -178,6 +178,18 @@ fun ActivityEditor(
                 else -> Unit
             }
 
+            if (editor.original == null && (draft.repeat == null || draft.repeat == RecurrenceRule(RecurrenceFrequency.DAILY))) {
+                androidx.compose.material3.FilterChip(
+                    selected = draft.repeat != null,
+                    onClick = {
+                        focus.clearFocus()
+                        repeatExpanded = false
+                        val next = if (draft.repeat == null) RecurrenceRule(RecurrenceFrequency.DAILY) else null
+                        change(draft.copy(date = draft.date ?: today, repeat = next))
+                    },
+                    label = { Text(stringResource(R.string.daily_routine)) }
+                )
+            }
             // Progressive disclosure for Recurrence.
             val repeatSummary = formatRepeatSummary(draft.repeat, locale)
             Field(

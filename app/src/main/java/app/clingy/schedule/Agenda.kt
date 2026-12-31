@@ -7,7 +7,11 @@ import java.time.LocalTime
 import java.time.ZoneId
 import java.util.UUID
 
-enum class Participant { FIRST, SECOND, TOGETHER }
+enum class Participant {
+    FIRST, SECOND, TOGETHER;
+
+    fun allows(member: Participant) = this == TOGETHER || this == member
+}
 enum class Issue {
     TITLE,
     START_REQUIRED,
@@ -163,6 +167,22 @@ data class Agenda(
     fun complete(entry: Entry, done: Boolean, at: Instant = Instant.EPOCH): Agenda {
         require(!entry.isDeleted)
         return replace(entry, entry.copy(completed = done, revision = entry.nextRevision(), updatedAt = at))
+    }
+
+    // Undo only the revision produced by this toggle. A newer edit belongs to someone else.
+    fun completedVersion(before: Occurrence, done: Boolean): Occurrence? {
+        val current = find(before.entry.id)?.takeUnless { it.isDeleted } ?: return null
+        if (!before.isRecurring) {
+            if (current.revision != before.entry.nextRevision() || current.completed != done ||
+                current.details != before.entry.details) return null
+            return before.copy(entry = current, completed = done, pending = current.pending)
+        }
+        if (current.revision != before.entry.revision) return null
+        val after = before.target()?.resolve(this, current) ?: return null
+        val ex = after.exception ?: return null
+        if (ex.skipped || ex.revision != (before.exception?.nextRevision() ?: 1L) ||
+            ex.overrideDetails != before.exception?.overrideDetails || after.completed != done) return null
+        return after
     }
 
     fun completeOccurrence(occurrence: Occurrence, done: Boolean, at: Instant = Instant.EPOCH): Agenda {

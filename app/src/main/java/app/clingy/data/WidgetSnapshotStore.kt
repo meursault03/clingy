@@ -47,7 +47,8 @@ data class WidgetItem(
     val end: LocalTime?,
     val completed: Boolean,
     val originalDate: LocalDate? = date,
-    val isRecurring: Boolean = false
+    val isRecurring: Boolean = false,
+    val editable: Boolean = participant.allows(Participant.FIRST)
 ) {
     val stableKey: String get() = "$id:${originalDate ?: "anytime"}"
 
@@ -205,23 +206,6 @@ object WidgetSnapshotStore {
         )
     }
 
-    suspend fun markItemCompletedOptimistically(
-        context: Context,
-        id: UUID,
-        originalDate: LocalDate?,
-        completed: Boolean,
-        nowMs: Long
-    ) {
-        context.widgetSnapshotDataStore.edit { prefs ->
-            if (prefs[KEY_AUTHORIZED] != true) return@edit
-            val items = decodeItems(prefs[KEY_ITEMS_JSON]).map {
-                val sameOccurrence = it.id == id && (originalDate == null || it.originalDate == originalDate)
-                if (sameOccurrence) it.copy(completed = completed) else it
-            }
-            prefs[KEY_ITEMS_JSON] = encodeItems(items)
-            prefs[KEY_UPDATED_AT] = nowMs
-        }
-    }
 
     suspend fun clearSession(context: Context) {
         context.widgetSnapshotDataStore.edit { prefs ->
@@ -282,7 +266,7 @@ object WidgetSnapshotStore {
             .put("notifyTogetherEdit", notifPrefs.notifyTogetherEdit)
             .put("remindersEnabled", notifPrefs.remindersEnabled)
             .put("dailySummaryEnabled", notifPrefs.dailySummaryEnabled)
-            .put("dailySummaryTime", String.format("%02d:%02d", notifPrefs.dailySummaryTime.hour, notifPrefs.dailySummaryTime.minute))
+            .put("dailySummaryTime", String.format(java.util.Locale.ROOT, "%02d:%02d", notifPrefs.dailySummaryTime.hour, notifPrefs.dailySummaryTime.minute))
             .put("notifyAffection", notifPrefs.notifyAffection)
             .put("hideLockScreenDetails", notifPrefs.hideLockScreenDetails)
         if (notifPrefs.defaultReminderMinutes != null) {
@@ -451,7 +435,8 @@ object WidgetSnapshotStore {
         end = effectiveDetails.end,
         completed = completed,
         originalDate = originalDate ?: effectiveDetails.date,
-        isRecurring = isRecurring
+        isRecurring = isRecurring,
+        editable = allows(Participant.FIRST)
     )
 
     private fun encodeItems(items: List<WidgetItem>): String {
@@ -463,6 +448,7 @@ object WidgetSnapshotStore {
                 .put("participant", item.participant.name)
                 .put("completed", item.completed)
                 .put("isRecurring", item.isRecurring)
+                .put("editable", item.editable)
             item.date?.let { obj.put("date", it.toString()) }
             item.start?.let { obj.put("start", it.toString()) }
             item.endDate?.let { obj.put("endDate", it.toString()) }
@@ -496,7 +482,8 @@ object WidgetSnapshotStore {
                             end = obj.optString("end").takeIf { it.isNotBlank() }?.let { runCatching { LocalTime.parse(it) }.getOrNull() },
                             completed = obj.optBoolean("completed", false),
                             originalDate = originalDate,
-                            isRecurring = obj.optBoolean("isRecurring", false)
+                            isRecurring = obj.optBoolean("isRecurring", false),
+                            editable = obj.optBoolean("editable", participant.allows(Participant.FIRST))
                         )
                     )
                 }

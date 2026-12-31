@@ -102,6 +102,9 @@ class TodayTest {
         ui.onNode(hasSetTextAction()).performTextReplacement("Cinema")
         ui.onNodeWithText("Save").performClick()
 
+        ui.waitUntil(timeoutMillis = 3000) {
+            ui.onAllNodesWithContentDescription("Complete Cinema").fetchSemanticsNodes().isNotEmpty()
+        }
         ui.onNodeWithContentDescription("Complete Cinema").performScrollTo().performClick()
         ui.onNodeWithContentDescription("Reopen Cinema").performScrollTo().assertIsOn().performClick()
         ui.onNodeWithContentDescription("Complete Cinema").assertIsOff()
@@ -181,5 +184,15 @@ class TodayTest {
         ui.onNode(hasText("Calendar") and hasClickAction()).performClick()
         ui.onNode(hasContentDescription("Wednesday, December 30", substring = true)).performClick()
         ui.onNodeWithText("Night marathon").assertIsDisplayed()
+    }
+
+    @Test fun partnerItemsAreVisibleWithoutEditOrCompletionActions() {
+        val day = LocalDate.of(2026, 12, 29)
+        val agenda = Agenda().save(Draft("Partner only", Participant.SECOND, day))
+        val model = mountLocalApp(agenda)
+        ui.onNodeWithText("Partner only").assertIsDisplayed()
+        ui.onNodeWithContentDescription("Complete Partner only").assertDoesNotExist()
+        ui.onNodeWithText("Partner only").performTouchInput { click() }
+        ui.runOnIdle { check(model.screen.value.editor == null) }
     }
 }

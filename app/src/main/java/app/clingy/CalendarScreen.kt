@@ -83,7 +83,7 @@ fun CalendarScreen(
     val grid = remember(month, screen.agenda, screen.filter, firstDayOfWeek) {
         buildMonthGrid(month, screen.agenda, screen.filter, firstDayOfWeek)
     }
-    val calendarState = screen.calendarState
+    val calendarState = remember(screen) { screen.calendarState }
     val monthTitle = remember(month, locale) {
         month.format(DateTimeFormatter.ofPattern("MMMM yyyy", locale))
             .replaceFirstChar { if (it.isLowerCase()) it.titlecase(locale) else it.toString() }

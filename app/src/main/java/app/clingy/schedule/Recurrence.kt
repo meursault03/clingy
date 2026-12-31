@@ -53,6 +53,7 @@ data class Occurrence(
     val pending: Boolean = entry.pending || (exception?.pending == true)
 ) {
     val isRecurring: Boolean get() = entry.details.repeat != null
+    fun allows(member: Participant) = entry.details.participant.allows(member) && effectiveDetails.participant.allows(member)
     val isMoved: Boolean get() = originalDate != null && effectiveDetails.date != null && effectiveDetails.date != originalDate
     val stableKey: String get() = "${entry.id}:${originalDate ?: "anytime"}"
 

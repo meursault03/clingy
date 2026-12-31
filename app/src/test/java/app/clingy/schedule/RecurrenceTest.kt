@@ -6,6 +6,7 @@ import java.time.LocalDate
 import java.time.LocalTime
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -204,5 +205,19 @@ class RecurrenceTest {
         val stored = Agenda(listOf(original, plan.successor), listOf(ex) + plan.migratedExceptions)
         assertEquals(2, stored.occurrencesOn(day.plusDays(3)).size)
         assertTrue(Agenda(listOf(original), listOf(ex)).occurrencesOn(day.plusDays(3)).isEmpty())
+    }
+
+    @Test fun undoUsesLatestRevisionAndStopsAfterAnotherEdit() {
+        val day = LocalDate.of(2030, 6, 1)
+        for (rule in listOf(null, RecurrenceRule(RecurrenceFrequency.DAILY))) {
+            val agenda = Agenda().save(Draft("Guitar", date = day, repeat = rule))
+            val initial = agenda.occurrencesOn(day).single()
+            val done = agenda.completeOccurrence(initial, true)
+            val updated = requireNotNull(done.completedVersion(initial, true))
+            assertEquals(done.occurrencesOn(day).single(), updated)
+            val undone = done.completeOccurrence(updated, false)
+            assertFalse(undone.occurrencesOn(day).single().completed)
+            assertNull(undone.completedVersion(initial, true))
+        }
     }
 }

@@ -18,8 +18,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
@@ -27,13 +25,12 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.imageResource
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -42,6 +39,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import androidx.lifecycle.repeatOnLifecycle
 import kotlin.random.Random
 import kotlinx.coroutines.Job
@@ -60,28 +58,41 @@ object DuoPalette {
 }
 
 // Clean grain-matched fur source rectangles inside hug_duo.png (540x512).
-private val CatFurPatchOffset = IntOffset(185, 125)
-private val DogFurPatchOffset = IntOffset(330, 115)
-private val FurPatchSize = IntSize(44, 30)
+private val CatFurPatchOffset = IntOffset(180, 134)
+private val DogFurPatchOffset = IntOffset(335, 111)
+private val FurPatchSize = IntSize(54, 29)
 
-private data class EyeSpec(
-    val cx: Float,
-    val cy: Float,
-    val rx: Float,
-    val ry: Float,
-    val degrees: Float,
-    val cat: Boolean
+// Trace the ink, including the tilted upper edges, in the original 540 × 512 artwork.
+private class Eye(
+    val left: Float, val top: Float, val right: Float, val end: Float, val depth: Float,
+    val cat: Boolean, val outline: Path
 )
 
-// Normalized eye centers inside hug_duo.png (540x512).
-private val CatEyes = listOf(
-    EyeSpec(cx = 0.312f, cy = 0.362f, rx = 0.068f, ry = 0.030f, degrees = -7f, cat = true),
-    EyeSpec(cx = 0.456f, cy = 0.344f, rx = 0.052f, ry = 0.030f, degrees = -8f, cat = true)
-)
-
-private val DogEyes = listOf(
-    EyeSpec(cx = 0.586f, cy = 0.335f, rx = 0.060f, ry = 0.031f, degrees = 14f, cat = false),
-    EyeSpec(cx = 0.716f, cy = 0.358f, rx = 0.062f, ry = 0.032f, degrees = 12f, cat = false)
+private val eyes = listOf(
+    Eye(132f, 180f, 203f, 168f, 26f, true, Path().apply {
+        moveTo(127f, 178f)
+        lineTo(208f, 165f)
+        cubicTo(211f, 201f, 130f, 217f, 127f, 178f)
+        close()
+    }),
+    Eye(222f, 166f, 276f, 155f, 21f, true, Path().apply {
+        moveTo(217f, 163f)
+        lineTo(280f, 152f)
+        cubicTo(288f, 185f, 222f, 199f, 217f, 163f)
+        close()
+    }),
+    Eye(293f, 149f, 342f, 162f, 20f, false, Path().apply {
+        moveTo(289f, 141f)
+        quadraticTo(318f, 145f, 350f, 158f)
+        cubicTo(353f, 195f, 270f, 182f, 289f, 141f)
+        close()
+    }),
+    Eye(362f, 166f, 418f, 181f, 21f, false, Path().apply {
+        moveTo(358f, 158f)
+        quadraticTo(393f, 164f, 426f, 176f)
+        cubicTo(431f, 218f, 336f, 198f, 358f, 158f)
+        close()
+    })
 )
 
 private suspend fun runBlink(anim: Animatable<Float, *>) {
@@ -97,6 +108,8 @@ fun DuoScene(
     blinkOverride: Float? = null
 ) {
     val reducedMotion = rememberReducedMotion()
+    val lidPath = remember { Path() }
+    val coverPath = remember { Path() }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
@@ -108,6 +121,7 @@ fun DuoScene(
     val hugLid = remember { Animatable(0f) }
     val heartProgress = remember { Animatable(0f) }
     var hugJob by remember { mutableStateOf<Job?>(null) }
+    val lifecycleState by lifecycle.currentStateAsState()
 
     // Event-driven irregular blinking: zero frame work during static pauses.
     // Automatically suspended when lifecycle leaves RESUMED or when reduced motion is enabled.
@@ -121,6 +135,8 @@ fun DuoScene(
         }
         try {
             lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                catBlink.snapTo(0f)
+                dogBlink.snapTo(0f)
                 coroutineScope {
                     launch {
                         // Independent irregular cat blink rhythm with occasional double-blink.
@@ -155,10 +171,6 @@ fun DuoScene(
             heartProgress.snapTo(0f)
         }
     }
-
-    val effectiveCatBlink = blinkOverride?.coerceIn(0f, 1f) ?: if (reducedMotion) 0f else maxOf(catBlink.value, hugLid.value)
-    val effectiveDogBlink = blinkOverride?.coerceIn(0f, 1f) ?: if (reducedMotion) 0f else maxOf(dogBlink.value, hugLid.value)
-    val heartWave = if (reducedMotion || blinkOverride != null) 0f else heartProgress.value
 
     val tapDesc = stringResource(R.string.hug_action_desc)
     Box(
@@ -196,71 +208,66 @@ fun DuoScene(
         // Static restrained pose: zero whole-image squeezing, floating, or rocking.
         // Preserves all 4 cat whiskers and mouthless expression from hug_duo.png.
         Image(
-            painter = painterResource(R.drawable.hug_duo),
+            bitmap = duoBitmap,
             contentDescription = null,
             contentScale = ContentScale.Fit,
             modifier = Modifier.fillMaxSize()
         )
-        if ((blinkOverride != null || !reducedMotion) && (effectiveCatBlink > 0.01f || effectiveDogBlink > 0.01f || heartWave > 0.01f)) {
-            Canvas(Modifier.fillMaxSize()) {
-                if (effectiveCatBlink > 0.01f) {
-                    CatEyes.forEach { drawTexturedEyelid(duoBitmap, it, effectiveCatBlink) }
-                }
-                if (effectiveDogBlink > 0.01f) {
-                    DogEyes.forEach { drawTexturedEyelid(duoBitmap, it, effectiveDogBlink) }
-                }
-                if (heartWave > 0.01f && heartWave < 0.99f) {
-                    drawRestrainedHeart(heartWave)
+        // Observe animated values only in the draw phase.
+        Canvas(Modifier.fillMaxSize()) {
+            if (blinkOverride == null && (reducedMotion || lifecycleState != Lifecycle.State.RESUMED)) return@Canvas
+            val cat = blinkOverride ?: maxOf(catBlink.value, hugLid.value)
+            val dog = blinkOverride ?: maxOf(dogBlink.value, hugLid.value)
+            if (cat > 0f || dog > 0f) {
+                scale(size.width / 540f, size.height / 512f, pivot = Offset.Zero) {
+                    eyes.forEach { eye ->
+                        val amount = if (eye.cat) cat else dog
+                        if (amount > 0f) drawTexturedEyelid(duoBitmap, eye, amount.coerceAtMost(1f), lidPath, coverPath)
+                    }
                 }
             }
+            val wave = heartProgress.value
+            if (wave > 0.01f && wave < 0.99f) drawRestrainedHeart(wave)
         }
     }
 }
 
 private fun DrawScope.drawTexturedEyelid(
-    duoBitmap: ImageBitmap,
-    eye: EyeSpec,
-    amount: Float
+    bitmap: ImageBitmap, eye: Eye, amount: Float, lid: Path, cover: Path
 ) {
-    val cx = eye.cx * size.width
-    val cy = eye.cy * size.height
-    val rx = eye.rx * size.width
-    val ry = eye.ry * size.height
-    val clamped = amount.coerceIn(0f, 1f)
-    val coverHeight = (ry * 2.15f) * clamped
-    val left = cx - rx * 1.08f
-    val top = cy - ry * 1.10f
-    val width = rx * 2.16f
-    val patchOffset = if (eye.cat) CatFurPatchOffset else DogFurPatchOffset
-    val fallback = if (eye.cat) DuoPalette.CatFur else DuoPalette.DogFur
-    val lash = if (eye.cat) DuoPalette.CatLash else DuoPalette.DogLash
-
-    rotate(degrees = eye.degrees, pivot = Offset(cx, cy)) {
-        val clip = Path().apply {
-            addOval(Rect(offset = Offset(left, top), size = Size(width, coverHeight)))
-        }
-        clipPath(clip) {
-            drawRect(color = fallback, topLeft = Offset(left, top), size = Size(width, coverHeight))
+    val center = (eye.left + eye.right) / 2f
+    val y = eye.top + 6f * amount
+    val end = eye.end + 6f * amount
+    val bend = (y + end) / 2f + eye.depth * amount
+    val extra = 24f * amount * amount * amount
+    cover.apply {
+        reset()
+        moveTo(eye.left - 10f, 130f)
+        lineTo(eye.right + 10f, 130f)
+        lineTo(eye.right + 10f, end + extra)
+        quadraticTo(center, bend + extra, eye.left - 10f, y + extra)
+        close()
+    }
+    clipPath(eye.outline) {
+        clipPath(cover) {
             drawImage(
-                image = duoBitmap,
-                srcOffset = patchOffset,
+                image = bitmap,
+                srcOffset = if (eye.cat) CatFurPatchOffset else DogFurPatchOffset,
                 srcSize = FurPatchSize,
-                dstOffset = IntOffset(left.toInt(), top.toInt()),
-                dstSize = IntSize(width.toInt().coerceAtLeast(1), (ry * 2.2f).toInt().coerceAtLeast(1))
-            )
-        }
-        if (clamped > 0.58f) {
-            val strokePath = Path().apply {
-                moveTo(cx - rx * 0.78f, cy + ry * 0.08f)
-                quadraticTo(cx, cy + ry * 0.95f, cx + rx * 0.78f, cy + ry * 0.05f)
-            }
-            drawPath(
-                path = strokePath,
-                color = lash,
-                style = Stroke(width = size.width * 0.011f, cap = StrokeCap.Round)
+                dstOffset = IntOffset(eye.left.toInt() - 10, 138),
+                dstSize = IntSize((eye.right - eye.left).toInt() + 20, 68)
             )
         }
     }
+    lid.apply {
+        reset()
+        moveTo(eye.left, y)
+        quadraticTo(center, bend, eye.right, end)
+    }
+    drawPath(
+        lid, if (eye.cat) DuoPalette.CatLash else DuoPalette.DogLash,
+        alpha = amount, style = Stroke(width = 5f, cap = StrokeCap.Round)
+    )
 }
 
 private fun DrawScope.drawRestrainedHeart(progress: Float) {

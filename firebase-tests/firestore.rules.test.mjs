@@ -238,6 +238,28 @@ describe("Firestore security rules", () => {
     })));
   });
 
+  it("keeps individual tasks visible but only their assignee can write", async () => {
+    const a = memberDb(MEMBER_A);
+    const b = memberDb(MEMBER_B);
+    const own = doc(b, "activities", "practice");
+    const other = doc(a, "activities", "practice");
+    const task = movieNight({ participants: [MEMBER_B], repeat: {
+      frequency: "DAILY", interval: 1, weekdays: [], until: null
+    } });
+    await assertSucceeds(setDoc(other, task));
+    await assertSucceeds(getDoc(other));
+    for (const patch of [{ completed: true }, { title: "Edit" }, { deletedAt: 1000 },
+      { participants: [MEMBER_A, MEMBER_B] }]) {
+      await assertFails(setDoc(other, { ...task, ...patch, revision: 2 }));
+    }
+    const ex = { activityId: "practice", originalDate: task.date, skipped: false, completed: true,
+      override: null, revision: 1, updatedAt: 1000 };
+    await assertFails(setDoc(doc(other, "exceptions", task.date), ex));
+    await assertSucceeds(setDoc(doc(own, "exceptions", task.date), ex));
+    await assertFails(setDoc(doc(other, "exceptions", task.date), { ...ex, revision: 2, completed: false }));
+    await assertSucceeds(setDoc(own, { ...task, revision: 2, title: "Edit" }));
+  });
+
   it("validates recurrence exceptions subcollection, collectionGroup read, and optimistic revisions", async () => {
     const dbA = memberDb(MEMBER_A);
     const dbB = memberDb(MEMBER_B);

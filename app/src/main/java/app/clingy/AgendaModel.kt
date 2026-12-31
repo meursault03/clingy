@@ -257,7 +257,7 @@ class AgendaModel(
             tab = tab,
             settingsOpen = false,
             settingsFocusNotifications = false,
-            date = if (tab == AppTab.TODAY && current.date != null) current.today else current.date
+            date = if (tab == AppTab.TODAY) current.today else current.date
         )
     }
 

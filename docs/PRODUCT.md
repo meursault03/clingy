@@ -4,7 +4,7 @@ Uma agenda para duas pessoas que querem enxergar o dia de ambas e planejar tempo
 | RF | Ação | Aceite observável |
 |---|---|---|
 | 01 | Entrar com Google | Somente duas identidades provisionadas acessam o espaço. Terceira conta autenticada recebe acesso negado. Ao sair, remover dados visíveis inclusive widgets e lembretes. |
-| 02 | Criar, alterar, concluir, reabrir ou excluir | Qualquer um opera sobre qualquer atividade. Autor e participantes são independentes. Uma atividade Together aparece uma vez e qualquer um pode concluí-la para ambos. Permitir desfazer exclusão antes de confirmar a remoção. |
+| 02 | Criar, alterar, concluir, reabrir ou excluir | Ambos podem consultar. Só o responsável pode alterar, concluir, reabrir ou excluir uma atividade individual. Autor e participantes são independentes. Uma atividade Together aparece uma vez e qualquer um pode concluí-la para ambos. Permitir desfazer exclusão antes de confirmar a remoção. |
 | 03 | Organizar horários | Apenas título e participante são necessários. Aceitar sem data, só data, início ou intervalo. Fim exige início e deve ser posterior. Evento atravessando meia-noite tem data final explícita. Sobreposição é permitida. |
 | 04 | Consultar Today e Calendar | Compartilhado por padrão. Filtros por pessoa incluem Together. Itens sem data continuam acessíveis em Anytime. Mês abre o dia escolhido. Sem dados locais disponíveis, distinguir carregamento de dia vazio. |
 | 05 | Repetir | Diária, semanal com vários dias, mensal e anual. Intervalo positivo e término opcional inclusivo. Exigir data inicial. Editar uma ocorrência, esta e futuras ou a série. Concluir uma mantém as demais abertas. |
