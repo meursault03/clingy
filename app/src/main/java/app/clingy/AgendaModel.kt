@@ -2,6 +2,12 @@ package app.clingy
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import app.clingy.companions.CompanionState
+import app.clingy.companions.GestureActor
+import app.clingy.companions.GestureEvent
+import app.clingy.companions.GestureKind
+import app.clingy.companions.cheeredOccurrenceRefs
+import app.clingy.companions.resolveCompanionState
 import app.clingy.data.AgendaGateway
 import app.clingy.data.LocalAgendaGateway
 import app.clingy.data.SyncDiagnostics
@@ -75,8 +81,15 @@ data class Screen(
     val diagnostics: SyncDiagnostics = SyncDiagnostics(),
     val notificationPreferences: NotificationPreferences = NotificationPreferences(),
     val activityReminders: Map<UUID, Int> = emptyMap(),
-    val lastDeleted: Entry? = null
+    val lastDeleted: Entry? = null,
+    val gestures: List<GestureEvent> = emptyList(),
+    val seenGestureIds: Set<UUID> = emptySet(),
+    val companionState: CompanionState = CompanionState(),
+    val lastSentGesture: GestureEvent? = null
 ) {
+    val cheeredOccurrences: Map<String, Set<GestureActor>>
+        get() = cheeredOccurrenceRefs(gestures)
+
     val visibleOccurrences: List<Occurrence>
         get() = when {
             tab == AppTab.CALENDAR -> agenda.occurrencesOn(calendarDate, filter)
@@ -142,7 +155,15 @@ class AgendaModel(
                 home = initialHome,
                 diagnostics = gateway.diagnostics.value,
                 notificationPreferences = gateway.notificationPreferences.value,
-                activityReminders = gateway.activityReminders.value
+                activityReminders = gateway.activityReminders.value,
+                gestures = gateway.gestures.value,
+                seenGestureIds = gateway.seenGestureIds.value,
+                companionState = resolveCompanionState(
+                    events = gateway.gestures.value,
+                    seenIds = gateway.seenGestureIds.value,
+                    now = clock.instant(),
+                    zoneId = initialHome.zoneId
+                )
             )
         }
     )
@@ -153,6 +174,8 @@ class AgendaModel(
             gateway.snapshots.collect { snap ->
                 val current = state.value
                 val authorized = snap.access is SpaceAccess.Authorized
+                val nextGestures = if (authorized) current.gestures else emptyList()
+                val nextSeen = if (authorized) current.seenGestureIds else emptySet()
                 state.value = current.copy(
                     access = snap.access,
                     agenda = if (authorized) snap.agenda else Agenda(),
@@ -165,7 +188,15 @@ class AgendaModel(
                     conflict = if (authorized) current.conflict else null,
                     saveError = if (authorized) current.saveError else false,
                     homeSaveError = if (authorized) current.homeSaveError else false,
-                    settingsOpen = if (authorized) current.settingsOpen else false
+                    settingsOpen = if (authorized) current.settingsOpen else false,
+                    gestures = nextGestures,
+                    seenGestureIds = nextSeen,
+                    companionState = if (authorized) {
+                        current.companionState
+                    } else {
+                        CompanionState()
+                    },
+                    lastSentGesture = if (authorized) current.lastSentGesture else null
                 )
             }
         }
@@ -183,7 +214,41 @@ class AgendaModel(
                         YearMonth.from(zoneToday)
                     } else {
                         current.calendarMonth
-                    }
+                    },
+                    companionState = resolveCompanionState(
+                        events = current.gestures,
+                        seenIds = current.seenGestureIds,
+                        now = clock.instant(),
+                        zoneId = home.zoneId
+                    )
+                )
+            }
+        }
+        viewModelScope.launch {
+            gateway.gestures.collect { gestures ->
+                val current = state.value
+                state.value = current.copy(
+                    gestures = gestures,
+                    companionState = resolveCompanionState(
+                        events = gestures,
+                        seenIds = current.seenGestureIds,
+                        now = clock.instant(),
+                        zoneId = current.home.zoneId
+                    )
+                )
+            }
+        }
+        viewModelScope.launch {
+            gateway.seenGestureIds.collect { seenIds ->
+                val current = state.value
+                state.value = current.copy(
+                    seenGestureIds = seenIds,
+                    companionState = resolveCompanionState(
+                        events = current.gestures,
+                        seenIds = seenIds,
+                        now = clock.instant(),
+                        zoneId = current.home.zoneId
+                    )
                 )
             }
         }
@@ -226,17 +291,53 @@ class AgendaModel(
         val current = state.value
         val now = currentToday(current.home.zoneId)
         val dateChanged = current.today != now
-        if (!dateChanged) return
+        val nextCompanion = resolveCompanionState(
+            events = current.gestures,
+            seenIds = current.seenGestureIds,
+            now = clock.instant(),
+            zoneId = current.home.zoneId
+        )
+        if (!dateChanged && nextCompanion == current.companionState) return
         state.value = current.copy(
             today = now,
-            date = if (current.date == current.today) now else current.date,
-            calendarDate = if (current.calendarDate == current.today) now else current.calendarDate,
-            calendarMonth = if (current.calendarMonth == YearMonth.from(current.today)) {
+            date = if (dateChanged && current.date == current.today) now else current.date,
+            calendarDate = if (dateChanged && current.calendarDate == current.today) now else current.calendarDate,
+            calendarMonth = if (dateChanged && current.calendarMonth == YearMonth.from(current.today)) {
                 YearMonth.from(now)
             } else {
                 current.calendarMonth
-            }
+            },
+            companionState = nextCompanion
         )
+    }
+
+    fun sendGesture(
+        kind: GestureKind,
+        occurrenceRef: String? = null,
+        id: UUID = UUID.randomUUID()
+    ) {
+        val current = state.value
+        if (current.access !is SpaceAccess.Authorized) return
+        val event = GestureEvent(
+            id = id,
+            from = GestureActor.SELF,
+            kind = kind,
+            occurrenceRef = occurrenceRef,
+            createdAt = clock.instant()
+        )
+        if (!event.isValid()) return
+        viewModelScope.launch {
+            if (gateway.sendGesture(kind, occurrenceRef, id)) {
+                gateway.markGesturesSeen(listOf(id))
+                state.value = state.value.copy(lastSentGesture = event)
+            }
+        }
+    }
+
+    fun acknowledgeReaction(gestureId: UUID) {
+        viewModelScope.launch {
+            gateway.markGesturesSeen(listOf(gestureId))
+        }
     }
 
     fun show(day: LocalDate?) {
@@ -267,6 +368,19 @@ class AgendaModel(
             "calendar" -> openTab(AppTab.CALENDAR)
             "us" -> openTab(AppTab.US)
         }
+    }
+
+    fun openNewActivityFromExternal() {
+        val current = state.value
+        if (current.access !is SpaceAccess.Authorized) return
+        val today = current.today
+        state.value = current.copy(
+            tab = AppTab.TODAY,
+            date = today,
+            settingsOpen = false,
+            settingsFocusNotifications = false
+        )
+        edit(Editor(original = null, occurrence = null, draft = Draft(date = today)))
     }
 
     fun openSettings(open: Boolean, focusNotifications: Boolean = false) {

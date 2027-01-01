@@ -3,6 +3,7 @@
 Android couple-agenda app (Kotlin, Jetpack Compose, Glance, Firebase, Cloudflare Worker). Operational cost R$ 0, two identities, English domain names and default string resources, zero PII (names, UIDs, personal dates, tokens) in code or logs.
 
 ## Docs (read on demand)
+- System map (edit graph, nouns, processes, change-impact): [map/AGENTS.md](map/AGENTS.md)
 - Requirements & scope: `docs/PRODUCT.md`, acceptance criteria: `docs/DELIVERY.md`
 - Sync, data model, permissions: `docs/ARCHITECTURE.md`
 - UI, typography, art, widgets: `DESIGN.md` and matching image in `references/`

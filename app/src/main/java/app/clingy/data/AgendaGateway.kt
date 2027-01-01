@@ -1,5 +1,7 @@
 package app.clingy.data
 
+import app.clingy.companions.GestureEvent
+import app.clingy.companions.GestureKind
 import app.clingy.notifications.NotificationPreferences
 import app.clingy.relationship.CoupleNames
 import app.clingy.relationship.HomeSpace
@@ -19,6 +21,10 @@ import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+private val EmptyGesturesFlow: StateFlow<List<GestureEvent>> = MutableStateFlow(emptyList<GestureEvent>()).asStateFlow()
+private val EmptySeenGesturesFlow: StateFlow<Set<UUID>> = MutableStateFlow(emptySet<UUID>()).asStateFlow()
 
 data class SyncDiagnostics(
     val lastSyncedAt: Instant? = null,
@@ -36,6 +42,8 @@ interface AgendaGateway {
     val diagnostics: StateFlow<SyncDiagnostics>
     val notificationPreferences: StateFlow<NotificationPreferences>
     val activityReminders: StateFlow<Map<UUID, Int>>
+    val gestures: StateFlow<List<GestureEvent>> get() = EmptyGesturesFlow
+    val seenGestureIds: StateFlow<Set<UUID>> get() = EmptySeenGesturesFlow
 
     suspend fun create(draft: Draft): WriteResult
     suspend fun update(base: Entry, draft: Draft): WriteResult
@@ -53,6 +61,12 @@ interface AgendaGateway {
 
     suspend fun updateNotificationPreferences(prefs: NotificationPreferences): Boolean = false
     suspend fun setActivityReminder(activityId: UUID, minutesBefore: Int?): Boolean = false
+    suspend fun sendGesture(
+        kind: GestureKind,
+        occurrenceRef: String? = null,
+        id: UUID = UUID.randomUUID()
+    ): Boolean = false
+    suspend fun markGesturesSeen(ids: Collection<UUID>) {}
 
     suspend fun updateSinceDate(date: LocalDate?): Boolean = false
     suspend fun updateZoneId(zoneId: ZoneId): Boolean = false

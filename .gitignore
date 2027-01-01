@@ -10,3 +10,4 @@ google-services.json
 firebase-tests/node_modules/
 firebase-debug.log
 firestore-debug.log
+.wrangler/

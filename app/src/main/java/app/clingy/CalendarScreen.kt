@@ -48,6 +48,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import app.clingy.companions.GestureActor
 import app.clingy.schedule.AgendaFilter
 import app.clingy.schedule.CalendarDayCell
 import app.clingy.schedule.Draft
@@ -71,7 +72,8 @@ fun CalendarScreen(
     onCompleteWithUndo: (Occurrence, Boolean) -> Unit,
     onRefreshNow: () -> Unit,
     onOpenAnytime: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onCheerOccurrence: (Occurrence) -> Unit = {}
 ) {
     val colors = MaterialTheme.colorScheme
     val reducedMotion = rememberReducedMotion()
@@ -267,6 +269,7 @@ fun CalendarScreen(
                 }
             }
             is CalendarState.Content -> items(calendarState.occurrences, key = { it.stableKey }) { occ ->
+                val cheers = screen.cheeredOccurrences[occ.stableKey].orEmpty()
                 ActivityRow(
                     occurrence = occ,
                     displayedDay = selectedDate,
@@ -283,7 +286,10 @@ fun CalendarScreen(
                         )
                     },
                     toggle = { done -> onCompleteWithUndo(occ, done) },
-                    modifier = Modifier.animateItem()
+                    modifier = Modifier.animateItem(),
+                    cheeredBySelf = GestureActor.SELF in cheers,
+                    cheeredByPartner = GestureActor.PARTNER in cheers,
+                    onCheer = { onCheerOccurrence(occ) }
                 )
             }
         }

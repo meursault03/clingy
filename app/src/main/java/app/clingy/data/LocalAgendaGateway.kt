@@ -1,5 +1,8 @@
 package app.clingy.data
 
+import app.clingy.companions.GestureActor
+import app.clingy.companions.GestureEvent
+import app.clingy.companions.GestureKind
 import app.clingy.notifications.NotificationPreferences
 import app.clingy.relationship.CoupleNames
 import app.clingy.relationship.HomeSpace
@@ -55,6 +58,12 @@ class LocalAgendaGateway(
 
     private val remindersState = MutableStateFlow(initialReminders)
     override val activityReminders: StateFlow<Map<UUID, Int>> = remindersState.asStateFlow()
+
+    private val gesturesState = MutableStateFlow<List<GestureEvent>>(emptyList())
+    override val gestures: StateFlow<List<GestureEvent>> = gesturesState.asStateFlow()
+
+    private val seenGesturesState = MutableStateFlow<Set<UUID>>(emptySet())
+    override val seenGestureIds: StateFlow<Set<UUID>> = seenGesturesState.asStateFlow()
 
     private val conflicts = MutableSharedFlow<SyncConflict>(extraBufferCapacity = 4)
     override val lateConflicts: SharedFlow<SyncConflict> = conflicts.asSharedFlow()
@@ -262,6 +271,36 @@ class LocalAgendaGateway(
             remindersState.value + (activityId to minutesBefore)
         }
         return true
+    }
+
+    override suspend fun sendGesture(
+        kind: GestureKind,
+        occurrenceRef: String?,
+        id: UUID
+    ): Boolean {
+        val event = GestureEvent(
+            id = id,
+            from = GestureActor.SELF,
+            kind = kind,
+            occurrenceRef = occurrenceRef,
+            createdAt = clock.instant()
+        )
+        if (!event.isValid()) return false
+        if (gesturesState.value.any { it.id == id }) return true
+        gesturesState.value = gesturesState.value + event
+        seenGesturesState.value = seenGesturesState.value + id
+        return true
+    }
+
+    override suspend fun markGesturesSeen(ids: Collection<UUID>) {
+        if (ids.isEmpty()) return
+        seenGesturesState.value = seenGesturesState.value + ids
+    }
+
+    fun receivePartnerGesture(event: GestureEvent) {
+        if (!event.isValid()) return
+        if (gesturesState.value.any { it.id == event.id }) return
+        gesturesState.value = gesturesState.value + event
     }
 
     override suspend fun updateSinceDate(date: LocalDate?): Boolean {

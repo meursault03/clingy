@@ -34,6 +34,7 @@ import app.clingy.schedule.EditScope
 import app.clingy.schedule.RecurrenceFrequency
 import app.clingy.schedule.SpaceAccess
 import app.clingy.schedule.SyncConflict
+import app.clingy.widget.EXTRA_OPEN_NEW_ACTIVITY
 import app.clingy.widget.EXTRA_OPEN_TAB
 import java.time.Clock
 import kotlinx.coroutines.delay
@@ -41,10 +42,12 @@ import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private var pendingTab by mutableStateOf<String?>(null)
+    private var pendingNewActivity by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         pendingTab = intent?.getStringExtra(EXTRA_OPEN_TAB)
+        pendingNewActivity = intent?.getBooleanExtra(EXTRA_OPEN_NEW_ACTIVITY, false) == true
         enableEdgeToEdge()
         setContent {
             DeviceTheme { theme, selectTheme ->
@@ -54,10 +57,17 @@ class MainActivity : ComponentActivity() {
                     val model = viewModel<AgendaModel> {
                         AgendaModel(clock, createAgendaGateway(context.applicationContext, clock))
                     }
+                    val screen by model.screen.collectAsStateWithLifecycle()
                     LaunchedEffect(pendingTab) {
                         val tab = pendingTab ?: return@LaunchedEffect
                         model.openTabFromExternal(tab)
                         pendingTab = null
+                    }
+                    LaunchedEffect(pendingNewActivity, screen.access) {
+                        if (pendingNewActivity && screen.access is SpaceAccess.Authorized) {
+                            model.openNewActivityFromExternal()
+                            pendingNewActivity = false
+                        }
                     }
                     AgendaContent(model, clock, theme, selectTheme)
                 }
@@ -69,6 +79,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         pendingTab = intent.getStringExtra(EXTRA_OPEN_TAB)
+        pendingNewActivity = intent.getBooleanExtra(EXTRA_OPEN_NEW_ACTIVITY, false)
     }
 }
 
@@ -155,7 +166,9 @@ private fun AgendaContent(model: AgendaModel, clock: Clock, theme: ThemeChoice, 
                     onUpdateSinceDate = model::updateSinceDate,
                     onRefreshNow = model::refreshNow,
                     onOpenSettings = { focusNotifs -> model.openSettings(true, focusNotifs) },
-                    onUndoDelete = model::undoLastDelete
+                    onUndoDelete = model::undoLastDelete,
+                    onSendGesture = { kind, ref -> model.sendGesture(kind, ref) },
+                    onAcknowledgeReaction = model::acknowledgeReaction
                 )
             }
             screen.conflict?.let { conflict ->

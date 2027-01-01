@@ -1,6 +1,9 @@
 package app.clingy.data
 
 import android.content.Context
+import app.clingy.companions.GestureActor
+import app.clingy.companions.GestureEvent
+import app.clingy.companions.GestureKind
 import app.clingy.notifications.AgendaNotice
 import app.clingy.notifications.NotificationPreferences
 import app.clingy.notifications.eventId
@@ -35,6 +38,7 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.MetadataChanges
+import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.firestoreSettings
@@ -75,6 +79,7 @@ class FirebaseAgendaGateway(
     private var exceptionsListener: ListenerRegistration? = null
     private var homeListener: ListenerRegistration? = null
     private var prefsListener: ListenerRegistration? = null
+    private var gesturesListener: ListenerRegistration? = null
     private var directory: MemberDirectory? = null
     private var seededSelfName = false
     private var hasSyncedServerOnce = false
@@ -101,6 +106,12 @@ class FirebaseAgendaGateway(
 
     private val remindersState = MutableStateFlow<Map<UUID, Int>>(emptyMap())
     override val activityReminders: StateFlow<Map<UUID, Int>> = remindersState.asStateFlow()
+
+    private val gesturesState = MutableStateFlow<List<GestureEvent>>(emptyList())
+    override val gestures: StateFlow<List<GestureEvent>> = gesturesState.asStateFlow()
+
+    private val seenGesturesState = MutableStateFlow<Set<UUID>>(emptySet())
+    override val seenGestureIds: StateFlow<Set<UUID>> = seenGesturesState.asStateFlow()
 
     private val conflicts = MutableSharedFlow<SyncConflict>(extraBufferCapacity = 8)
     override val lateConflicts: SharedFlow<SyncConflict> = conflicts.asSharedFlow()
@@ -162,8 +173,10 @@ class FirebaseAgendaGateway(
         state.value = SyncSnapshot(access, loading = true)
         prefsState.value = WidgetSnapshotStore.readNotificationPrefs(context)
         remindersState.value = WidgetSnapshotStore.readActivityReminders(context)
+        seenGesturesState.value = WidgetSnapshotStore.readSeenGestureIds(context)
         attachHomeListener(resolved)
         attachPrefsListener(user.uid)
+        attachGesturesListener(resolved)
         restoring = WidgetSnapshotStore.pendingWrites(context)
         attachActivitiesListener(resolved, access)
         attachExceptionsListener(resolved, access)
@@ -182,6 +195,8 @@ class FirebaseAgendaGateway(
     private suspend fun clearLocalUnauthorized() {
         directory = null
         homeState.value = HomeSpace()
+        gesturesState.value = emptyList()
+        seenGesturesState.value = emptySet()
         ReminderScheduler.cancelAll(context)
         WidgetSnapshotStore.clearSession(context)
         WidgetUpdater.updateAll(context)
@@ -788,6 +803,68 @@ class FirebaseAgendaGateway(
         }
     }
 
+    private fun attachGesturesListener(dir: MemberDirectory) {
+        gesturesListener?.remove()
+        gesturesListener = firestore.collection("gestures")
+            .orderBy("createdAt", Query.Direction.DESCENDING)
+            .limit(40)
+            .addSnapshotListener { snap, error ->
+                if (error != null || snap == null) return@addSnapshotListener
+                gesturesState.value = snap.documents.mapNotNull { doc ->
+                    val data = doc.data ?: return@mapNotNull null
+                    GestureMapper.toDomain(doc.id, data, dir)
+                }
+            }
+    }
+
+    override suspend fun sendGesture(
+        kind: GestureKind,
+        occurrenceRef: String?,
+        id: UUID
+    ): Boolean {
+        val dir = directory ?: return false
+        val now = clock.instant()
+        val event = GestureEvent(
+            id = id,
+            from = GestureActor.SELF,
+            kind = kind,
+            occurrenceRef = occurrenceRef,
+            createdAt = now
+        )
+        if (!event.isValid()) return false
+        val docRef = firestore.collection("gestures").document(id.toString())
+        val pendingEvent = PendingPushEvent(event.stableEventId(), "gesture", now.toEpochMilli())
+        WidgetSnapshotStore.enqueuePendingPush(context, pendingEvent)
+        return try {
+            docRef.set(GestureMapper.toDocument(event, dir)).await()
+            markGesturesSeen(listOf(id))
+            triggerPushFlush()
+            true
+        } catch (error: FirebaseFirestoreException) {
+            if (error.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                // Retry of an already-committed immutable gesture doc is idempotent if authored by self.
+                val existing = runCatching { docRef.get(Source.SERVER).await() }.getOrNull()
+                val alreadyMine = existing?.exists() == true && existing.getString("from") == dir.selfUid
+                if (alreadyMine) {
+                    markGesturesSeen(listOf(id))
+                    triggerPushFlush()
+                    return true
+                }
+            }
+            WidgetSnapshotStore.removePendingPush(context, pendingEvent.eventId)
+            false
+        } catch (_: Exception) {
+            WidgetSnapshotStore.removePendingPush(context, pendingEvent.eventId)
+            false
+        }
+    }
+
+    override suspend fun markGesturesSeen(ids: Collection<UUID>) {
+        if (ids.isEmpty()) return
+        WidgetSnapshotStore.markGesturesSeen(context, ids)
+        seenGesturesState.value = seenGesturesState.value + ids
+    }
+
     override suspend fun signOut() {
         stopListeners()
         directory = null
@@ -802,6 +879,8 @@ class FirebaseAgendaGateway(
         homeState.value = HomeSpace()
         prefsState.value = NotificationPreferences()
         remindersState.value = emptyMap()
+        gesturesState.value = emptyList()
+        seenGesturesState.value = emptySet()
         auth.signOut()
         runCatching { firestore.terminate().await() }
         runCatching { firestore.clearPersistence().await() }
@@ -819,6 +898,8 @@ class FirebaseAgendaGateway(
         homeListener = null
         prefsListener?.remove()
         prefsListener = null
+        gesturesListener?.remove()
+        gesturesListener = null
     }
 
     override fun close() {

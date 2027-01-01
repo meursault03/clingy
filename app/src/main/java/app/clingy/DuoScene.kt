@@ -41,6 +41,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 import androidx.lifecycle.repeatOnLifecycle
+import app.clingy.companions.GestureEvent
+import app.clingy.companions.GestureKind
+import java.util.UUID
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlin.random.Random
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
@@ -105,7 +111,10 @@ private suspend fun runBlink(anim: Animatable<Float, *>) {
 fun DuoScene(
     modifier: Modifier = Modifier,
     onHug: () -> Unit = {},
-    blinkOverride: Float? = null
+    blinkOverride: Float? = null,
+    sleeping: Boolean = false,
+    reaction: GestureEvent? = null,
+    onReactionConsumed: (UUID) -> Unit = {}
 ) {
     val reducedMotion = rememberReducedMotion()
     val lidPath = remember { Path() }
@@ -120,13 +129,15 @@ fun DuoScene(
     val dogBlink = remember { Animatable(0f) }
     val hugLid = remember { Animatable(0f) }
     val heartProgress = remember { Animatable(0f) }
+    val reactionProgress = remember { Animatable(0f) }
+    var activeReactionKind by remember { mutableStateOf<GestureKind?>(null) }
     var hugJob by remember { mutableStateOf<Job?>(null) }
     val lifecycleState by lifecycle.currentStateAsState()
 
     // Event-driven irregular blinking: zero frame work during static pauses.
     // Automatically suspended when lifecycle leaves RESUMED or when reduced motion is enabled.
-    LaunchedEffect(lifecycle, reducedMotion, blinkOverride) {
-        if (reducedMotion || blinkOverride != null) {
+    LaunchedEffect(lifecycle, reducedMotion, blinkOverride, sleeping) {
+        if (reducedMotion || blinkOverride != null || sleeping) {
             catBlink.snapTo(0f)
             dogBlink.snapTo(0f)
             hugLid.snapTo(0f)
@@ -169,6 +180,56 @@ fun DuoScene(
             dogBlink.snapTo(0f)
             hugLid.snapTo(0f)
             heartProgress.snapTo(0f)
+        }
+    }
+
+    // Play incoming partner gesture reaction once, then consume it so it never replays on reconnect.
+    LaunchedEffect(reaction?.id, reducedMotion, lifecycle) {
+        val current = reaction ?: return@LaunchedEffect
+        if (reducedMotion) {
+            activeReactionKind = null
+            reactionProgress.snapTo(0f)
+            onReactionConsumed(current.id)
+            return@LaunchedEffect
+        }
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            activeReactionKind = current.kind
+            reactionProgress.snapTo(0f)
+            try {
+                when (current.kind) {
+                    GestureKind.HUG -> coroutineScope {
+                        launch {
+                            hugLid.animateTo(1f, tween(130))
+                            delay(430L)
+                            hugLid.animateTo(0f, tween(210))
+                        }
+                        launch {
+                            heartProgress.animateTo(1f, tween(980))
+                            heartProgress.snapTo(0f)
+                        }
+                    }
+                    GestureKind.GOODNIGHT -> {
+                        hugLid.animateTo(1f, tween(650))
+                        delay(300L)
+                    }
+                    GestureKind.POKE -> {
+                        reactionProgress.animateTo(1f, tween(900))
+                    }
+                    GestureKind.SURPRISE -> {
+                        reactionProgress.animateTo(1f, tween(1150))
+                    }
+                    GestureKind.CHEER -> {
+                        reactionProgress.animateTo(1f, tween(1100))
+                    }
+                }
+            } finally {
+                activeReactionKind = null
+                reactionProgress.snapTo(0f)
+                if (current.kind != GestureKind.GOODNIGHT) {
+                    hugLid.snapTo(0f)
+                }
+                onReactionConsumed(current.id)
+            }
         }
     }
 
@@ -215,9 +276,20 @@ fun DuoScene(
         )
         // Observe animated values only in the draw phase.
         Canvas(Modifier.fillMaxSize()) {
-            if (blinkOverride == null && (reducedMotion || lifecycleState != Lifecycle.State.RESUMED)) return@Canvas
-            val cat = blinkOverride ?: maxOf(catBlink.value, hugLid.value)
-            val dog = blinkOverride ?: maxOf(dogBlink.value, hugLid.value)
+            val sleepAmount = if (sleeping && blinkOverride == null) 1f else 0f
+            val allowAnimated = blinkOverride != null || (!reducedMotion && lifecycleState == Lifecycle.State.RESUMED)
+            val cat = when {
+                blinkOverride != null -> blinkOverride
+                sleepAmount > 0f -> sleepAmount
+                allowAnimated -> maxOf(catBlink.value, hugLid.value)
+                else -> 0f
+            }
+            val dog = when {
+                blinkOverride != null -> blinkOverride
+                sleepAmount > 0f -> sleepAmount
+                allowAnimated -> maxOf(dogBlink.value, hugLid.value)
+                else -> 0f
+            }
             if (cat > 0f || dog > 0f) {
                 scale(size.width / 540f, size.height / 512f, pivot = Offset.Zero) {
                     eyes.forEach { eye ->
@@ -226,8 +298,23 @@ fun DuoScene(
                     }
                 }
             }
-            val wave = heartProgress.value
-            if (wave > 0.01f && wave < 0.99f) drawRestrainedHeart(wave)
+            if (sleepAmount > 0f) {
+                drawSleepMarks()
+            }
+            if (allowAnimated) {
+                val wave = heartProgress.value
+                if (wave > 0.01f && wave < 0.99f) drawRestrainedHeart(wave)
+                val rp = reactionProgress.value
+                val kind = activeReactionKind
+                if (kind != null && rp > 0.01f && rp < 0.99f) {
+                    when (kind) {
+                        GestureKind.POKE -> drawPokeRipples(rp)
+                        GestureKind.SURPRISE -> drawSurpriseSparkles(rp)
+                        GestureKind.CHEER -> drawCheerSparkles(rp)
+                        else -> Unit
+                    }
+                }
+            }
         }
     }
 }
@@ -288,5 +375,89 @@ private fun DrawScope.drawRestrainedHeart(progress: Float) {
             close()
         }
         drawPath(heart, color = DuoPalette.CoralHeart.copy(alpha = visibility * 0.9f))
+    }
+}
+
+private fun DrawScope.drawSleepMarks() {
+    val stroke = Stroke(width = size.width * 0.014f, cap = StrokeCap.Round)
+    val ink = DuoPalette.DogLash.copy(alpha = 0.72f)
+    fun drawZ(cx: Float, cy: Float, r: Float) {
+        val path = Path().apply {
+            moveTo(cx - r, cy - r)
+            lineTo(cx + r, cy - r)
+            lineTo(cx - r, cy + r)
+            lineTo(cx + r, cy + r)
+        }
+        drawPath(path, color = ink, style = stroke)
+    }
+    drawZ(size.width * 0.74f, size.height * 0.19f, size.width * 0.028f)
+    drawZ(size.width * 0.84f, size.height * 0.10f, size.width * 0.036f)
+}
+
+private fun DrawScope.drawPokeRipples(progress: Float) {
+    val cx = size.width * 0.67f
+    val cy = size.height * 0.28f
+    val alpha = (1f - progress).coerceIn(0f, 1f) * 0.9f
+    val r1 = size.width * (0.04f + 0.11f * progress)
+    val r2 = size.width * (0.02f + 0.08f * progress)
+    drawCircle(
+        color = DuoPalette.CoralHeart.copy(alpha = alpha),
+        radius = r1,
+        center = Offset(cx, cy),
+        style = Stroke(width = size.width * 0.016f)
+    )
+    drawCircle(
+        color = Honey.copy(alpha = alpha * 0.85f),
+        radius = r2,
+        center = Offset(cx, cy),
+        style = Stroke(width = size.width * 0.012f)
+    )
+}
+
+private fun DrawScope.drawSurpriseSparkles(progress: Float) {
+    val visibility = when {
+        progress < 0.2f -> progress / 0.2f
+        progress > 0.7f -> (1f - progress) / 0.3f
+        else -> 1f
+    }.coerceIn(0f, 1f)
+    val cx = size.width * 0.50f
+    val cy = size.height * (0.17f - 0.06f * progress)
+    val spread = size.width * (0.06f + 0.10f * progress)
+    val colors = listOf(DuoPalette.CoralHeart, DuoPalette.DogLash, Color(0xFF536CC8))
+    for (i in 0 until 6) {
+        val angle = (i * 60.0 + 15.0) * PI / 180.0
+        val px = cx + (cos(angle) * spread).toFloat()
+        val py = cy + (sin(angle) * spread * 0.55f).toFloat()
+        drawCircle(
+            color = colors[i % colors.size].copy(alpha = visibility * 0.9f),
+            radius = size.width * 0.018f,
+            center = Offset(px, py)
+        )
+    }
+}
+
+private fun DrawScope.drawCheerSparkles(progress: Float) {
+    val visibility = when {
+        progress < 0.2f -> progress / 0.2f
+        progress > 0.65f -> (1f - progress) / 0.35f
+        else -> 1f
+    }.coerceIn(0f, 1f)
+    val cx = size.width * 0.52f
+    val cy = size.height * (0.12f - 0.06f * progress)
+    val burst = size.width * (0.04f + 0.14f * progress)
+    val rayWidth = size.width * 0.015f
+    for (i in 0 until 8) {
+        val angle = (i * 45.0) * PI / 180.0
+        val inner = burst * 0.45f
+        val start = Offset(cx + (cos(angle) * inner).toFloat(), cy + (sin(angle) * inner * 0.65f).toFloat())
+        val end = Offset(cx + (cos(angle) * burst).toFloat(), cy + (sin(angle) * burst * 0.65f).toFloat())
+        val c = if (i % 2 == 0) DuoPalette.CoralHeart else Color(0xFF536CC8)
+        drawLine(
+            color = c.copy(alpha = visibility * 0.9f),
+            start = start,
+            end = end,
+            strokeWidth = rayWidth,
+            cap = StrokeCap.Round
+        )
     }
 }

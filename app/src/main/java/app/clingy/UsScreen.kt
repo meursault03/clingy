@@ -10,8 +10,11 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -47,6 +50,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import app.clingy.companions.CompanionMood
+import app.clingy.companions.GestureKind
 import app.clingy.relationship.DateIssue
 import app.clingy.relationship.daysTogether
 import app.clingy.relationship.validateSinceDate
@@ -54,7 +59,9 @@ import java.time.Clock
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
+import java.util.UUID
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun UsScreen(
     screen: Screen,
@@ -63,7 +70,9 @@ fun UsScreen(
     onRefreshNow: () -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
-    onOpenNotifications: () -> Unit = onOpenSettings
+    onOpenNotifications: () -> Unit = onOpenSettings,
+    onSendGesture: (GestureKind) -> Unit = {},
+    onAcknowledgeReaction: (UUID) -> Unit = {}
 ) {
     val colors = MaterialTheme.colorScheme
     val reducedMotion = rememberReducedMotion()
@@ -72,8 +81,10 @@ fun UsScreen(
     val days = remember(home, screen.today) { home.daysTogether(clock) }
     val dateFormat = remember { DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM) }
     var dateError by remember { mutableStateOf(false) }
-    var hugFeedback by remember { mutableStateOf(false) }
+    var localFeedbackKind by remember { mutableStateOf<GestureKind?>(null) }
     var showDatePicker by remember { mutableStateOf(false) }
+    val sleeping = screen.companionState.mood == CompanionMood.SLEEPING
+    val activeReaction = screen.companionState.activeReaction
 
     val selfLabel = home.names.self ?: stringResource(R.string.first)
     val partnerLabel = home.names.partner ?: stringResource(R.string.second)
@@ -204,7 +215,13 @@ fun UsScreen(
                     counterBlock(Modifier.fillMaxWidth())
                     DuoScene(
                         modifier = Modifier.width(172.dp),
-                        onHug = { hugFeedback = true }
+                        onHug = {
+                            localFeedbackKind = GestureKind.HUG
+                            onSendGesture(GestureKind.HUG)
+                        },
+                        sleeping = sleeping,
+                        reaction = activeReaction,
+                        onReactionConsumed = onAcknowledgeReaction
                     )
                 }
             } else {
@@ -216,15 +233,84 @@ fun UsScreen(
                     Spacer(Modifier.width(12.dp))
                     DuoScene(
                         modifier = Modifier.width(164.dp),
-                        onHug = { hugFeedback = true }
+                        onHug = {
+                            localFeedbackKind = GestureKind.HUG
+                            onSendGesture(GestureKind.HUG)
+                        },
+                        sleeping = sleeping,
+                        reaction = activeReaction,
+                        onReactionConsumed = onAcknowledgeReaction
                     )
                 }
             }
         }
 
-        if (hugFeedback) {
+        Spacer(Modifier.height(12.dp))
+
+        // RF09 explicit duo interactions (Hug, Poke, Surprise, Goodnight).
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            val actions = listOf(
+                GestureKind.HUG to R.string.action_hug,
+                GestureKind.POKE to R.string.action_poke,
+                GestureKind.SURPRISE to R.string.action_surprise,
+                GestureKind.GOODNIGHT to R.string.action_goodnight
+            )
+            actions.forEach { (kind, labelRes) ->
+                val isSleepingActive = kind == GestureKind.GOODNIGHT && sleeping
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(if (isSleepingActive) Honey else colors.outline.copy(alpha = 0.14f))
+                        .clickable {
+                            localFeedbackKind = kind
+                            onSendGesture(kind)
+                        }
+                        .heightIn(min = 48.dp)
+                        .padding(horizontal = 16.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = stringResource(labelRes),
+                        color = if (isSleepingActive) Ink else colors.onSurface,
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
+            }
+        }
+
+        val statusMessage = when {
+            activeReaction != null -> {
+                val res = when (activeReaction.kind) {
+                    GestureKind.HUG -> R.string.gesture_received_hug
+                    GestureKind.POKE -> R.string.gesture_received_poke
+                    GestureKind.SURPRISE -> R.string.gesture_received_surprise
+                    GestureKind.GOODNIGHT -> R.string.gesture_received_goodnight
+                    GestureKind.CHEER -> R.string.gesture_received_cheer
+                }
+                stringResource(res, partnerLabel)
+            }
+            localFeedbackKind != null -> {
+                val res = when (val kind = localFeedbackKind!!) {
+                    GestureKind.HUG -> R.string.gesture_sent_hug
+                    GestureKind.POKE -> R.string.gesture_sent_poke
+                    GestureKind.SURPRISE -> R.string.gesture_sent_surprise
+                    GestureKind.GOODNIGHT -> R.string.gesture_sent_goodnight
+                    GestureKind.CHEER -> R.string.gesture_sent_cheer
+                }
+                stringResource(res)
+            }
+            sleeping -> stringResource(R.string.duo_sleeping_status)
+            else -> null
+        }
+
+        if (statusMessage != null) {
             Text(
-                text = stringResource(R.string.hug_sent_feedback),
+                text = statusMessage,
                 modifier = Modifier
                     .padding(horizontal = 4.dp, vertical = 6.dp)
                     .semantics { liveRegion = LiveRegionMode.Polite },

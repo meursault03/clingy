@@ -6,6 +6,11 @@ Versioning follows [Semantic Versioning 2.0.0](https://semver.org/):
 - `1.0.0` — first stable release.
 - Android `versionCode` is derived monotonically as `major * 1_000_000 + minor * 10_000 + patch * 100`.
 
+## [0.4.0] - 2027-01-01
+- **RF09 Synced interactions**: pure domain `app.clingy.companions` (`Gestures.kt`), **Hug**, **Poke**, **Surprise**, and **Goodnight** on `Us`, **Cheer** on completed tasks in `Today` / `Calendar`, sleeping pose until 07:00 in the couple timezone (preserving 4 cat whiskers and mouthless cat), reduced-motion textual confirmation, immutable create-only `gestures/{id}` Firestore rules + emulator test, silent `"gesture"` Cloudflare Worker relay, DataStore `seen_gesture_ids` no-replay deduplication, and unhidden `Affection moments` notification toggle.
+- **Today widget fix & redesign**: `SizeMode.Exact`, scrollable Glance `LazyColumn` with deterministic FNV-1a IDs, non-nested click targets, 48dp vector checkboxes, optimistic local completion with rollback on failure, quick `+` New Activity deep link, open-count / `All done` badge, and `hug_duo` empty state. Added `.appWidgetBackground()` and non-nested refresh click to `UsWidget`.
+- **ICM System Map**: added `map/` edit-graph catalog, object/process cards, change-impact index, `_tools/{index,links}.py`, archived legacy `START.md`, and added `CLAUDE.md` / `GEMINI.md` root pointers.
+
 ## [0.3.1] - 2026-12-31
 - Browse days from Today, pick a date and create daily routines with independent checkboxes.
 - Restrict individual task changes to the assignee in the app, widget and Firestore rules. Both partners can still change shared tasks.

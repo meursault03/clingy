@@ -380,6 +380,9 @@ fun SettingsScreen(
         PrefToggleRow(R.string.pref_complete, prefs.notifyComplete) {
             onUpdateNotificationPreferences(prefs.copy(notifyComplete = it))
         }
+        PrefToggleRow(R.string.pref_affection, prefs.notifyAffection) {
+            onUpdateNotificationPreferences(prefs.copy(notifyAffection = it))
+        }
         PrefToggleRow(R.string.pref_daily_summary, prefs.dailySummaryEnabled) {
             onUpdateNotificationPreferences(prefs.copy(dailySummaryEnabled = it))
         }

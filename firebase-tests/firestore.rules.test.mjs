@@ -364,4 +364,111 @@ describe("Firestore security rules", () => {
     await assertFails(setDoc(prefAA, { defaultReminderMinutes: -5, prefsUpdatedAt: 3000 }, { merge: true }));
     await assertFails(deleteDoc(prefAA));
   });
+
+  it("authorizes gestures/{id} strictly between couple members, validates schema, and blocks mutation/replay", async () => {
+    const dbA = memberDb(MEMBER_A);
+    const dbB = memberDb(MEMBER_B);
+    const dbThird = memberDb(THIRD_USER);
+
+    const hugRefA = doc(dbA, "gestures", "g-hug-1");
+    const pokeRefA = doc(dbA, "gestures", "g-poke-1");
+    const surpriseRefA = doc(dbA, "gestures", "g-surprise-1");
+    const goodnightRefA = doc(dbA, "gestures", "g-goodnight-1");
+    const cheerRefA = doc(dbA, "gestures", "g-cheer-1");
+
+    await assertSucceeds(setDoc(hugRefA, {
+      from: MEMBER_A,
+      to: MEMBER_B,
+      kind: "HUG",
+      occurrenceRef: null,
+      createdAt: 1000
+    }));
+    await assertSucceeds(setDoc(pokeRefA, {
+      from: MEMBER_A,
+      to: MEMBER_B,
+      kind: "POKE",
+      createdAt: 1001
+    }));
+    await assertSucceeds(setDoc(surpriseRefA, {
+      from: MEMBER_A,
+      to: MEMBER_B,
+      kind: "SURPRISE",
+      occurrenceRef: null,
+      createdAt: 1002
+    }));
+    await assertSucceeds(setDoc(goodnightRefA, {
+      from: MEMBER_A,
+      to: MEMBER_B,
+      kind: "GOODNIGHT",
+      occurrenceRef: null,
+      createdAt: 1003
+    }));
+    await assertSucceeds(setDoc(cheerRefA, {
+      from: MEMBER_A,
+      to: MEMBER_B,
+      kind: "CHEER",
+      occurrenceRef: "act-1:2030-01-10",
+      createdAt: 1004
+    }));
+
+    // Partner can read
+    await assertSucceeds(getDoc(doc(dbB, "gestures", "g-hug-1")));
+    await assertSucceeds(getDoc(doc(dbB, "gestures", "g-cheer-1")));
+
+    // Self-target rejected
+    await assertFails(setDoc(doc(dbA, "gestures", "g-self"), {
+      from: MEMBER_A,
+      to: MEMBER_A,
+      kind: "HUG",
+      createdAt: 1005
+    }));
+    // Spoofed sender rejected
+    await assertFails(setDoc(doc(dbA, "gestures", "g-spoof"), {
+      from: MEMBER_B,
+      to: MEMBER_A,
+      kind: "HUG",
+      createdAt: 1006
+    }));
+    // Invalid kind rejected
+    await assertFails(setDoc(doc(dbA, "gestures", "g-bad-kind"), {
+      from: MEMBER_A,
+      to: MEMBER_B,
+      kind: "WAVE",
+      createdAt: 1007
+    }));
+    // CHEER requires non-blank occurrenceRef
+    await assertFails(setDoc(doc(dbA, "gestures", "g-cheer-empty"), {
+      from: MEMBER_A,
+      to: MEMBER_B,
+      kind: "CHEER",
+      occurrenceRef: null,
+      createdAt: 1008
+    }));
+    // Extra field rejected
+    await assertFails(setDoc(doc(dbA, "gestures", "g-extra"), {
+      from: MEMBER_A,
+      to: MEMBER_B,
+      kind: "POKE",
+      extra: true,
+      createdAt: 1009
+    }));
+    // Overwrite/update and delete denied (immutable, prevents replay/tampering)
+    await assertFails(setDoc(hugRefA, {
+      from: MEMBER_A,
+      to: MEMBER_B,
+      kind: "HUG",
+      occurrenceRef: null,
+      createdAt: 2000
+    }));
+    await assertFails(deleteDoc(hugRefA));
+
+    // Third user denied read & write
+    await assertFails(getDoc(doc(dbThird, "gestures", "g-hug-1")));
+    await assertFails(setDoc(doc(dbThird, "gestures", "g-third"), {
+      from: THIRD_USER,
+      to: MEMBER_A,
+      kind: "HUG",
+      createdAt: 1010
+    }));
+  });
 });

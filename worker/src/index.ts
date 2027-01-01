@@ -32,7 +32,7 @@ const JWK_ENDPOINT =
 const RATE_LIMIT_WINDOW_SEC = 60;
 const RATE_LIMIT_MAX_PER_WINDOW = 30;
 const DEDUPE_TTL_SEC = 300;
-const ALLOWED_KINDS = new Set(["agenda", "home"]);
+const ALLOWED_KINDS = new Set(["agenda", "home", "gesture"]);
 
 function json(status: number, body: Record<string, unknown>): Response {
   return new Response(JSON.stringify(body), {

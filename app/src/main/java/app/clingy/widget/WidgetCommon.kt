@@ -41,9 +41,17 @@ object WidgetColors {
     val onTogetherSecondary = ColorProvider(day = SecondaryLight, night = SecondaryLight)
     val accent = ColorProvider(day = CoralLight, night = CoralDark)
     val divider = ColorProvider(day = DividerLight, night = DividerDark)
+    val actionFill = ColorProvider(day = Color(0xFFA83221), night = Honey)
+    val onAction = ColorProvider(day = Paper, night = Ink)
+    val pillSurface = ColorProvider(day = Color(0x14211D20), night = Color(0x1FFFFFF4))
+    val checkGlyphOnSurface = ColorProvider(day = Paper, night = Navy)
+    val checkGlyphOnTogether = ColorProvider(day = Honey, night = Honey)
+    val completedOnSurface = ColorProvider(day = Color(0x9E211D20), night = Color(0x9EFFF4E4))
+    val completedOnTogether = ColorProvider(day = Color(0x9E211D20), night = Color(0x9E211D20))
 }
 
 const val EXTRA_OPEN_TAB = "open_tab"
+const val EXTRA_OPEN_NEW_ACTIVITY = "open_new_activity"
 const val TAB_TODAY = "today"
 const val TAB_US = "us"
 
@@ -56,8 +64,17 @@ private const val STALE_THRESHOLD_MS = 5 * 60 * 1000L
 
 fun openAppIntent(context: Context, tab: String): Intent =
     Intent(context, MainActivity::class.java).apply {
+        action = "app.clingy.action.OPEN_$tab"
         flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
         putExtra(EXTRA_OPEN_TAB, tab)
+    }
+
+fun openNewActivityIntent(context: Context): Intent =
+    Intent(context, MainActivity::class.java).apply {
+        action = "app.clingy.action.NEW_ACTIVITY"
+        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        putExtra(EXTRA_OPEN_TAB, TAB_TODAY)
+        putExtra(EXTRA_OPEN_NEW_ACTIVITY, true)
     }
 
 fun participantLabel(context: Context, participant: Participant, names: CoupleNames): String = when (participant) {

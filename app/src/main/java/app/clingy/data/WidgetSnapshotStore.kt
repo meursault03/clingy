@@ -79,6 +79,27 @@ data class WidgetSnapshot(
                 { it.stableKey }
             )
         )
+
+    fun withItemCompleted(
+        entryId: UUID,
+        originalDate: LocalDate?,
+        isRecurring: Boolean,
+        targetCompleted: Boolean
+    ): WidgetSnapshot {
+        var changed = false
+        val updated = items.map { item ->
+            val matches = item.id == entryId &&
+                item.editable &&
+                (!isRecurring || item.originalDate == originalDate)
+            if (matches && item.completed != targetCompleted) {
+                changed = true
+                item.copy(completed = targetCompleted)
+            } else {
+                item
+            }
+        }
+        return if (changed) copy(items = updated) else this
+    }
 }
 
 data class PendingPushEvent(
@@ -137,6 +158,7 @@ object WidgetSnapshotStore {
     private val KEY_LAST_WIDGET_RENDER = longPreferencesKey("diag_last_widget_render_ms")
     private val KEY_FCM_REGISTERED = booleanPreferencesKey("diag_fcm_registered")
     private val KEY_SEEN_EVENT_IDS = stringPreferencesKey("seen_event_ids")
+    private val KEY_SEEN_GESTURE_IDS = stringPreferencesKey("seen_gesture_ids")
     private val KEY_PENDING_PUSHES = stringPreferencesKey("pending_pushes")
     private val KEY_PENDING_CONFLICT_ACTIONS = stringPreferencesKey("pending_conflict_actions")
 
@@ -149,6 +171,7 @@ object WidgetSnapshotStore {
     private val KEY_AGENDA_EXCEPTIONS = stringPreferencesKey("agenda_exceptions_json")
 
     private const val MAX_SEEN_EVENTS = 40
+    private const val MAX_SEEN_GESTURES = 100
     private const val MAX_PENDING_PUSHES = 20
     private const val MAX_FIRED_REMINDERS = 120
 
@@ -206,6 +229,31 @@ object WidgetSnapshotStore {
         )
     }
 
+    suspend fun applyOptimisticToggle(
+        context: Context,
+        entryId: UUID,
+        originalDate: LocalDate?,
+        isRecurring: Boolean,
+        targetCompleted: Boolean
+    ): WidgetSnapshot? {
+        val current = readSnapshot(context)
+        if (!current.authorized) return null
+        val updated = current.withItemCompleted(entryId, originalDate, isRecurring, targetCompleted)
+        if (updated === current) return null
+        context.widgetSnapshotDataStore.edit { prefs ->
+            prefs[KEY_ITEMS_JSON] = encodeItems(updated.items)
+        }
+        return current
+    }
+
+    suspend fun restoreItems(context: Context, items: List<WidgetItem>) {
+        context.widgetSnapshotDataStore.edit { prefs ->
+            if (prefs[KEY_AUTHORIZED] == true) {
+                prefs[KEY_ITEMS_JSON] = encodeItems(items)
+            }
+        }
+    }
+
 
     suspend fun clearSession(context: Context) {
         context.widgetSnapshotDataStore.edit { prefs ->
@@ -219,6 +267,7 @@ object WidgetSnapshotStore {
             prefs.remove(KEY_ITEMS_JSON)
             prefs.remove(KEY_PENDING_PUSHES)
             prefs.remove(KEY_SEEN_EVENT_IDS)
+            prefs.remove(KEY_SEEN_GESTURE_IDS)
             prefs.remove(KEY_PENDING_CONFLICT_ACTIONS)
             prefs.remove(KEY_NOTIF_PREFS)
             prefs.remove(KEY_ACTIVITY_REMINDERS)
@@ -400,6 +449,29 @@ object WidgetSnapshotStore {
             }
         }
         return duplicate
+    }
+
+    suspend fun readSeenGestureIds(context: Context): Set<UUID> {
+        val raw = context.widgetSnapshotDataStore.data.first()[KEY_SEEN_GESTURE_IDS]
+        return decodeStringList(raw)
+            .mapNotNull { runCatching { UUID.fromString(it) }.getOrNull() }
+            .toSet()
+    }
+
+    suspend fun markGesturesSeen(context: Context, ids: Collection<UUID>) {
+        if (ids.isEmpty()) return
+        context.widgetSnapshotDataStore.edit { prefs ->
+            val current = decodeStringList(prefs[KEY_SEEN_GESTURE_IDS]).toMutableList()
+            val existing = current.toMutableSet()
+            for (id in ids) {
+                val raw = id.toString()
+                if (existing.add(raw)) {
+                    current += raw
+                }
+            }
+            val trimmed = if (current.size > MAX_SEEN_GESTURES) current.takeLast(MAX_SEEN_GESTURES) else current
+            prefs[KEY_SEEN_GESTURE_IDS] = JSONArray(trimmed).toString()
+        }
     }
 
     suspend fun enqueuePendingPush(context: Context, event: PendingPushEvent) {

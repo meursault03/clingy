@@ -1,14 +1,16 @@
 # clingy
 *CLINGY Loves It, Never Guilt-trips You.*
 
-Agenda Android privada para duas pessoas (RF01–RF07 e RF10 implementados até `0.3.0` / `versionCode 30000`). Projeto Kotlin e Jetpack Compose em um módulo `app`. Interface em inglês, documentação em português.
+Agenda Android privada para duas pessoas (RF01–RF07, RF09 e RF10 implementados até `0.4.0` / `versionCode 40000`). Projeto Kotlin e Jetpack Compose em um módulo `app`. Interface em inglês, documentação em português.
 
-## Estado atual (0.3.0)
+## Estado atual (0.4.0)
 - **Today & Calendar (RF04)**: projeção unificada com filtro (`All` / pessoa, preservando `Together`), itens abertos antes de concluídos, eventos atravessando meia-noite, **Anytime** separado e estados distintos de carregamento, vazio, offline sem cache e erro.
 - **Recorrência (RF05)**: diária, semanal com múltiplos dias, mensal e anual, intervalo positivo e data final inclusiva opcional; regras de salto para 31/01 e 29/02; edição/conclusão/movimentação/omissão de ocorrência individual e divisão atômica ("this and following").
 - **Lembretes e notificações (RF06)**: preferências independentes por participante em `preferences/{uid}`, lembrete pessoal por atividade, recusa graciosa de permissão (`POST_NOTIFICATIONS`), privacidade na tela de bloqueio e agendamento inexato (`AlarmManager.setAndAllowWhileIdle`, sem permissão de alarme exato).
 - **Us, Settings & Widgets (RF07, RF10)**: contador de dias no fuso do casal, nomes sincronizados, widgets Glance **Today** e **Us**, fontes locais **Bricolage Grotesque** e **DM Sans** (SIL OFL 1.1) e `DuoScene` com piscada irregular orientada a eventos e textura fiel da pelagem.
-- **Pendente em hardware físico**: medições S23 ↔ A36 em `docs/M2_MEASUREMENT_PROTOCOL.md` (0/12 linhas), Worker relay publicado e entrega real de FCM/Doze. Wardrobe completo e gestos sincronizados ficam para M4 (RF08–09).
+- **Interações sincronizadas (RF09)**: `app.clingy.companions` (`Gestures.kt`) com **Hug**, **Poke**, **Surprise**, **Goodnight** na tela `Us` e **Cheer** em tarefas concluídas, regras imutáveis `gestures/{id}`, relay silencioso `"gesture"` no Worker, deduplicação sem replay após reconexão e toggle **Affection moments** em Settings.
+- **Widgets Glance (RF07)**: `TodayWidget` redesenhado (`SizeMode.Exact`, `LazyColumn`, alvos de 48dp sem cliques aninhados, conclusão otimista com rollback e atalho `+` para nova atividade) e `UsWidget` com `.appWidgetBackground()`.
+- **Pendente para M4 restante**: Wardrobe e personalização de pets (RF08, `pets/{uid}`) e widget **Pets**.
 
 ## Comandos locais
 Abra a raiz no Android Studio com JDK 21 e SDK 36 (`minSdk = 26`).

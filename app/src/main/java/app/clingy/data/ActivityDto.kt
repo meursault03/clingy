@@ -1,5 +1,8 @@
 package app.clingy.data
 
+import app.clingy.companions.GestureActor
+import app.clingy.companions.GestureEvent
+import app.clingy.companions.GestureKind
 import app.clingy.notifications.NotificationPreferences
 import app.clingy.schedule.Draft
 import app.clingy.schedule.Entry
@@ -263,5 +266,47 @@ object NotificationPreferencesMapper {
                 if (minutes in 0..10080) put(id, minutes)
             }
         }
+    }
+}
+
+object GestureMapper {
+    fun toDocument(event: GestureEvent, directory: MemberDirectory): Map<String, Any?> {
+        val fromUid = if (event.from == GestureActor.SELF) directory.selfUid else directory.partnerUid
+        val toUid = if (event.from == GestureActor.SELF) directory.partnerUid else directory.selfUid
+        return mapOf(
+            "from" to fromUid,
+            "to" to toUid,
+            "kind" to event.kind.name,
+            "occurrenceRef" to event.occurrenceRef,
+            "createdAt" to event.createdAt.toEpochMilli()
+        )
+    }
+
+    fun toDomain(id: String, data: Map<String, Any?>, directory: MemberDirectory): GestureEvent? {
+        val uuid = runCatching { UUID.fromString(id) }.getOrNull() ?: return null
+        val fromUid = data["from"] as? String ?: return null
+        val toUid = data["to"] as? String ?: return null
+        if (fromUid == toUid) return null
+        val from = when (fromUid) {
+            directory.selfUid -> GestureActor.SELF
+            directory.partnerUid -> GestureActor.PARTNER
+            else -> return null
+        }
+        val expectedTo = if (from == GestureActor.SELF) directory.partnerUid else directory.selfUid
+        if (toUid != expectedTo) return null
+        val kind = (data["kind"] as? String)
+            ?.let { runCatching { GestureKind.valueOf(it) }.getOrNull() }
+            ?: return null
+        val occurrenceRef = data["occurrenceRef"] as? String
+        val createdAtMs = (data["createdAt"] as? Number)?.toLong() ?: return null
+        if (createdAtMs < 0L) return null
+        val event = GestureEvent(
+            id = uuid,
+            from = from,
+            kind = kind,
+            occurrenceRef = occurrenceRef,
+            createdAt = Instant.ofEpochMilli(createdAtMs)
+        )
+        return event.takeIf { it.isValid() }
     }
 }

@@ -171,6 +171,33 @@ describe("Worker relay ADR 03", () => {
     const payload = buildSilentSyncPayload("tok", "e1", "agenda", 123);
     assert.equal(payload.message.data.type, "sync");
   });
+
+  it("relays gesture kind silently with zero private payload and deduplicates eventId", async () => {
+    const { deps, sentPayloads } = createDeps();
+    const makeReq = () =>
+      new Request("https://relay.example/notify", {
+        method: "POST",
+        headers: { Authorization: "Bearer valid-a", "Content-Type": "application/json" },
+        body: JSON.stringify({ eventId: "gesture:00000000-0000-0000-0000-000000000001", kind: "gesture" })
+      });
+
+    const first = await handleRelayRequest(makeReq(), ENV, deps);
+    assert.equal(first.status, 200);
+    assert.deepEqual(await first.json(), { status: "sent" });
+    assert.equal(sentPayloads.length, 1);
+
+    const msg = sentPayloads[0].message;
+    assert.equal(msg.token, "tok-b-synthetic");
+    assert.equal(msg.android.priority, "NORMAL");
+    assert.equal(msg.data.kind, "gesture");
+    assert.equal(msg.data.eventId, "gesture:00000000-0000-0000-0000-000000000001");
+    assert.equal(msg.notification, undefined);
+
+    const second = await handleRelayRequest(makeReq(), ENV, deps);
+    assert.equal(second.status, 200);
+    assert.deepEqual(await second.json(), { status: "deduplicated" });
+    assert.equal(sentPayloads.length, 1);
+  });
 });
 
 describe("private APK updates", () => {

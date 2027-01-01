@@ -12,9 +12,11 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import app.clingy.MainActivity
 import app.clingy.R
+import app.clingy.companions.GestureKind
 import app.clingy.notifications.AgendaNotice
 import app.clingy.widget.EXTRA_OPEN_TAB
 import app.clingy.widget.TAB_TODAY
+import app.clingy.widget.TAB_US
 import java.time.Instant
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -66,10 +68,11 @@ class ReminderReceiver : BroadcastReceiver() {
         ) == PackageManager.PERMISSION_GRANTED
     }
 
-    private fun openTodayPendingIntent(context: Context, requestCode: Int): PendingIntent {
+    private fun openTabPendingIntent(context: Context, tab: String, requestCode: Int): PendingIntent {
         val openIntent = Intent(context, MainActivity::class.java).apply {
+            action = "app.clingy.action.NOTIF_$tab"
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-            putExtra(EXTRA_OPEN_TAB, TAB_TODAY)
+            putExtra(EXTRA_OPEN_TAB, tab)
         }
         return PendingIntent.getActivity(
             context,
@@ -77,6 +80,43 @@ class ReminderReceiver : BroadcastReceiver() {
             openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+    }
+
+    private fun openTodayPendingIntent(context: Context, requestCode: Int): PendingIntent =
+        openTabPendingIntent(context, TAB_TODAY, requestCode)
+
+    internal fun postAffection(context: Context, kind: GestureKind, eventId: String, hidden: Boolean) {
+        ReminderScheduler.ensureChannels(context)
+        val titleRes = when (kind) {
+            GestureKind.HUG -> R.string.notice_affection_hug
+            GestureKind.POKE -> R.string.notice_affection_poke
+            GestureKind.SURPRISE -> R.string.notice_affection_surprise
+            GestureKind.CHEER -> R.string.notice_affection_cheer
+            GestureKind.GOODNIGHT -> R.string.notice_affection_goodnight
+        }
+        val publicVersion = NotificationCompat.Builder(context, ReminderScheduler.CHANNEL_REMINDERS)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(context.getString(R.string.app_name))
+            .setContentText(context.getString(R.string.notif_private_body))
+            .build()
+        val notification = NotificationCompat.Builder(context, ReminderScheduler.CHANNEL_REMINDERS)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(context.getString(if (hidden) R.string.app_name else titleRes))
+            .setContentText(context.getString(R.string.notif_private_body))
+            .setVisibility(if (hidden) NotificationCompat.VISIBILITY_PRIVATE else NotificationCompat.VISIBILITY_PUBLIC)
+            .setPublicVersion(publicVersion)
+            .setContentIntent(openTabPendingIntent(context, TAB_US, eventId.hashCode()))
+            .setAutoCancel(true)
+            .build()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        ) {
+            try {
+                NotificationManagerCompat.from(context).notify(eventId.hashCode(), notification)
+            } catch (_: SecurityException) {
+                // Permission revoked mid-dispatch.
+            }
+        }
     }
 
     internal fun postChange(context: Context, notice: AgendaNotice, eventId: String, hidden: Boolean) {

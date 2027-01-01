@@ -201,6 +201,29 @@ service cloud.firestore {
         && (!('prefsUpdatedAt' in data) || (data.prefsUpdatedAt is int && data.prefsUpdatedAt >= 0));
     }
 
+    function validGesture(data) {
+      return data.keys().hasOnly(['from', 'to', 'kind', 'occurrenceRef', 'createdAt'])
+        && data.keys().hasAll(['from', 'to', 'kind', 'createdAt'])
+        && data.from is string
+        && data.from in allowedMembers()
+        && data.to is string
+        && data.to in allowedMembers()
+        && data.to != data.from
+        && data.kind in ['HUG', 'POKE', 'SURPRISE', 'CHEER', 'GOODNIGHT']
+        && (!('occurrenceRef' in data)
+          || data.occurrenceRef == null
+          || (data.occurrenceRef is string
+            && data.occurrenceRef.trim().size() >= 1
+            && data.occurrenceRef.size() <= 128))
+        && (data.kind != 'CHEER'
+          || ('occurrenceRef' in data
+            && data.occurrenceRef is string
+            && data.occurrenceRef.trim().size() >= 1
+            && data.occurrenceRef.size() <= 128))
+        && data.createdAt is int
+        && data.createdAt >= 0;
+    }
+
     match /shared/access {
       allow read: if isNonAnonymous()
         && resource.data.members is list
@@ -261,6 +284,14 @@ service cloud.firestore {
           && request.resource.data.revision == resource.data.revision + 1;
         allow delete: if false;
       }
+    }
+
+    match /gestures/{gestureId} {
+      allow read: if isAuthorized();
+      allow create: if isAuthorized()
+        && validGesture(request.resource.data)
+        && request.resource.data.from == request.auth.uid;
+      allow update, delete: if false;
     }
 
     match /{path=**}/exceptions/{originalDate} {

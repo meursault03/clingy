@@ -44,12 +44,15 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.*
+import app.clingy.companions.GestureActor
+import app.clingy.companions.GestureKind
 import app.clingy.relationship.CoupleNames
 import app.clingy.schedule.*
 import java.time.Clock
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
+import java.util.UUID
 import kotlinx.coroutines.launch
 
 val Honey = Color(0xffffe083)
@@ -132,7 +135,9 @@ fun Today(
     onUpdateSinceDate: (LocalDate?) -> Unit = {},
     onRefreshNow: () -> Unit = {},
     onOpenSettings: (Boolean) -> Unit = {},
-    onUndoDelete: () -> Unit = {}
+    onUndoDelete: () -> Unit = {},
+    onSendGesture: (GestureKind, String?) -> Unit = { _, _ -> },
+    onAcknowledgeReaction: (UUID) -> Unit = {}
 ) {
     val completed = stringResource(R.string.completed)
     val reopened = stringResource(R.string.reopened)
@@ -193,7 +198,8 @@ fun Today(
                         toggleWithUndo = toggleWithUndo,
                         onChangeFilter = onChangeFilter,
                         onRefreshNow = onRefreshNow,
-                        onOpenSettings = { onOpenSettings(false) }
+                        onOpenSettings = { onOpenSettings(false) },
+                        onCheerOccurrence = { occ -> onSendGesture(GestureKind.CHEER, occ.stableKey) }
                     )
                     AppTab.CALENDAR -> CalendarScreen(
                         screen = screen,
@@ -206,7 +212,8 @@ fun Today(
                         onOpenAnytime = {
                             onOpenTab(AppTab.TODAY)
                             show(null)
-                        }
+                        },
+                        onCheerOccurrence = { occ -> onSendGesture(GestureKind.CHEER, occ.stableKey) }
                     )
                     AppTab.US -> UsScreen(
                         screen = screen,
@@ -214,7 +221,9 @@ fun Today(
                         onUpdateSinceDate = onUpdateSinceDate,
                         onRefreshNow = onRefreshNow,
                         onOpenSettings = { onOpenSettings(false) },
-                        onOpenNotifications = { onOpenSettings(true) }
+                        onOpenNotifications = { onOpenSettings(true) },
+                        onSendGesture = { kind -> onSendGesture(kind, null) },
+                        onAcknowledgeReaction = onAcknowledgeReaction
                     )
                 }
             }
@@ -264,7 +273,8 @@ private fun TodayListContent(
     toggleWithUndo: (Occurrence, Boolean) -> Unit,
     onChangeFilter: (AgendaFilter) -> Unit,
     onRefreshNow: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onCheerOccurrence: (Occurrence) -> Unit = {}
 ) {
     val day = screen.date
     var choosingDate by remember { mutableStateOf(false) }
@@ -362,6 +372,7 @@ private fun TodayListContent(
                     }
                 }
                 is TodayState.Content -> items(todayState.occurrences, key = { it.stableKey }) { occ ->
+                    val cheers = screen.cheeredOccurrences[occ.stableKey].orEmpty()
                     ActivityRow(
                         occurrence = occ,
                         displayedDay = day,
@@ -378,7 +389,10 @@ private fun TodayListContent(
                             )
                         },
                         toggle = { done -> toggleWithUndo(occ, done) },
-                        modifier = Modifier.animateItem()
+                        modifier = Modifier.animateItem(),
+                        cheeredBySelf = GestureActor.SELF in cheers,
+                        cheeredByPartner = GestureActor.PARTNER in cheers,
+                        onCheer = { onCheerOccurrence(occ) }
                     )
                 }
             }
@@ -510,7 +524,10 @@ internal fun ActivityRow(
     hasReminder: Boolean,
     edit: () -> Unit,
     toggle: (Boolean) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    cheeredBySelf: Boolean = false,
+    cheeredByPartner: Boolean = false,
+    onCheer: (() -> Unit)? = null
 ) {
     val item = occurrence.effectiveDetails
     val shared = item.participant == Participant.TOGETHER
@@ -622,6 +639,14 @@ internal fun ActivityRow(
                                 add(stringResource(freqRes))
                             }
                             if (hasReminder) add(stringResource(R.string.reminder_set_badge))
+                            if (occurrence.completed && cheeredByPartner) {
+                                add(
+                                    stringResource(
+                                        R.string.partner_cheered_badge,
+                                        names.partner ?: stringResource(R.string.second)
+                                    )
+                                )
+                            }
                         }
                         Text(
                             metaParts.joinToString(" · "),
@@ -670,6 +695,29 @@ internal fun ActivityRow(
                             )
                         }
                     }
+                }
+            }
+        }
+        if (occurrence.completed && onCheer != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp, bottom = 4.dp),
+                horizontalArrangement = Arrangement.Start
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(if (cheeredBySelf) Honey else colors.outline.copy(alpha = 0.14f))
+                        .clickable(enabled = !cheeredBySelf, onClick = onCheer)
+                        .heightIn(min = 48.dp)
+                        .padding(horizontal = 14.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = stringResource(if (cheeredBySelf) R.string.action_cheered else R.string.action_cheer),
+                        color = if (cheeredBySelf) Ink else colors.onSurface,
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.labelMedium
+                    )
                 }
             }
         }

@@ -1,6 +1,7 @@
 package app.clingy.data
 
 import android.content.Context
+import app.clingy.companions.GestureActor
 import app.clingy.notifications.AgendaNotice
 import app.clingy.notifications.eventId
 import app.clingy.notifications.noticeFor
@@ -104,9 +105,27 @@ object RemoteSyncEngine {
         val agenda = Agenda(entries, exceptions)
         if (!eventId.isNullOrBlank()) {
             val prefs = WidgetSnapshotStore.readNotificationPrefs(context)
-            val notice = agenda.noticeFor(eventId, prefs)
-            if (notice != null && !WidgetSnapshotStore.markAndCheckDuplicateEvent(context, eventId)) {
-                ReminderReceiver().postChange(context, notice, eventId, prefs.hideLockScreenDetails)
+            if (eventId.startsWith("gesture:")) {
+                val rawId = eventId.removePrefix("gesture:")
+                val gestureDoc = runCatching {
+                    firestore.collection("gestures").document(rawId).get(source).await()
+                }.getOrNull()
+                if (gestureDoc != null && gestureDoc.exists() && !gestureDoc.metadata.isFromCache) {
+                    val data = gestureDoc.data
+                    val gesture = data?.let { GestureMapper.toDomain(gestureDoc.id, it, dir) }
+                    if (gesture != null &&
+                        gesture.from == GestureActor.PARTNER &&
+                        prefs.notifyAffection &&
+                        !WidgetSnapshotStore.markAndCheckDuplicateEvent(context, eventId)
+                    ) {
+                        ReminderReceiver().postAffection(context, gesture.kind, eventId, prefs.hideLockScreenDetails)
+                    }
+                }
+            } else {
+                val notice = agenda.noticeFor(eventId, prefs)
+                if (notice != null && !WidgetSnapshotStore.markAndCheckDuplicateEvent(context, eventId)) {
+                    ReminderReceiver().postChange(context, notice, eventId, prefs.hideLockScreenDetails)
+                }
             }
         }
         WidgetSnapshotStore.writeAuthorizedSnapshot(
@@ -129,26 +148,45 @@ object RemoteSyncEngine {
         isRecurring: Boolean,
         targetCompleted: Boolean
     ): Boolean {
+        val previous = WidgetSnapshotStore.applyOptimisticToggle(
+            context = context,
+            entryId = entryId,
+            originalDate = originalDate,
+            isRecurring = isRecurring,
+            targetCompleted = targetCompleted
+        )
+        if (previous != null) {
+            WidgetUpdater.updateAll(context)
+        }
+
+        suspend fun rollbackOrRefresh(): Boolean {
+            val refreshed = pullAndRefreshWidgets(context, preferServer = true)
+            if (!refreshed && previous != null) {
+                WidgetSnapshotStore.restoreItems(context, previous.items)
+                WidgetUpdater.updateAll(context)
+            }
+            return false
+        }
+
         val nowMs = System.currentTimeMillis()
-        val app = getOrInitApp(context) ?: return false
-        val user = FirebaseAuth.getInstance(app).currentUser ?: return false
-        if (user.isAnonymous) return false
+        val app = getOrInitApp(context) ?: return rollbackOrRefresh()
+        val user = FirebaseAuth.getInstance(app).currentUser ?: return rollbackOrRefresh()
+        if (user.isAnonymous) return rollbackOrRefresh()
         val firestore = FirebaseFirestore.getInstance(app)
 
         val accessDoc = runCatching {
             firestore.collection("shared").document("access").get().await()
-        }.getOrNull() ?: return false
-        val dir = parseMemberDirectory(user.uid, accessDoc) ?: return false
+        }.getOrNull() ?: return rollbackOrRefresh()
+        val dir = parseMemberDirectory(user.uid, accessDoc) ?: return rollbackOrRefresh()
 
         val ref = firestore.collection("activities").document(entryId.toString())
-        val currentDoc = runCatching { ref.get(Source.DEFAULT).await() }.getOrNull() ?: return false
-        val currentData = currentDoc.data ?: return false
-        val base = ActivityMapper.toDomain(currentDoc.id, currentData, dir, pending = false) ?: return false
+        val currentDoc = runCatching { ref.get(Source.DEFAULT).await() }.getOrNull() ?: return rollbackOrRefresh()
+        val currentData = currentDoc.data ?: return rollbackOrRefresh()
+        val base = ActivityMapper.toDomain(currentDoc.id, currentData, dir, pending = false) ?: return rollbackOrRefresh()
         if (base.isDeleted || !base.details.participant.allows(Participant.FIRST) ||
             isRecurring != (base.details.repeat != null) || (isRecurring && originalDate == null)
         ) {
-            pullAndRefreshWidgets(context, preferServer = true)
-            return false
+            return rollbackOrRefresh()
         }
         if (isRecurring && originalDate != null) {
             val exRef = firestore.collection("activities")
@@ -157,7 +195,9 @@ object RemoteSyncEngine {
                 .document(originalDate.toString())
             val existingDoc = runCatching { exRef.get(Source.DEFAULT).await() }.getOrNull()
             val existing = existingDoc?.data?.let { ExceptionMapper.toDomain(it, dir) }
-            if (existing?.skipped == true || existing?.overrideDetails?.participant == Participant.SECOND) return false
+            if (existing?.skipped == true || existing?.overrideDetails?.participant == Participant.SECOND) {
+                return rollbackOrRefresh()
+            }
             val nextEx = if (existing == null) {
                 SeriesException(
                     seriesId = entryId,
@@ -183,8 +223,7 @@ object RemoteSyncEngine {
                 true
             } catch (_: Exception) {
                 WidgetSnapshotStore.removePendingPush(context, event.eventId)
-                pullAndRefreshWidgets(context, preferServer = true)
-                false
+                rollbackOrRefresh()
             }
         }
 
@@ -212,8 +251,7 @@ object RemoteSyncEngine {
             true
         } catch (_: Exception) {
             WidgetSnapshotStore.removePendingPush(context, event.eventId)
-            pullAndRefreshWidgets(context, preferServer = true)
-            false
+            rollbackOrRefresh()
         }
     }
 

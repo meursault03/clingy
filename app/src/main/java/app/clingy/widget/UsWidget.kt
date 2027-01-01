@@ -16,6 +16,7 @@ import androidx.glance.appwidget.GlanceAppWidgetReceiver
 import androidx.glance.appwidget.SizeMode
 import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.action.actionStartActivity
+import androidx.glance.appwidget.appWidgetBackground
 import androidx.glance.appwidget.cornerRadius
 import androidx.glance.appwidget.provideContent
 import androidx.glance.background
@@ -69,6 +70,7 @@ private fun UsWidgetContent(context: Context, snapshot: WidgetSnapshot) {
         Column(
             modifier = GlanceModifier
                 .fillMaxSize()
+                .appWidgetBackground()
                 .background(WidgetColors.surface)
                 .cornerRadius(24.dp)
                 .padding(16.dp)
@@ -99,54 +101,59 @@ private fun UsWidgetContent(context: Context, snapshot: WidgetSnapshot) {
     Row(
         modifier = GlanceModifier
             .fillMaxSize()
+            .appWidgetBackground()
             .background(WidgetColors.togetherSurface)
             .cornerRadius(24.dp)
-            .padding(16.dp)
-            .clickable(openUs),
+            .padding(16.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = GlanceModifier.defaultWeight()) {
-            if (days == null) {
-                Text(
-                    text = context.getString(R.string.set_our_date),
-                    style = TextStyle(
-                        color = WidgetColors.onTogether,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold
+            Column(
+                modifier = GlanceModifier
+                    .clickable(openUs)
+            ) {
+                if (days == null) {
+                    Text(
+                        text = context.getString(R.string.set_our_date),
+                        style = TextStyle(
+                            color = WidgetColors.onTogether,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     )
-                )
-            } else {
-                Text(
-                    text = days.toString(),
-                    style = TextStyle(
-                        color = WidgetColors.onTogether,
-                        fontSize = if (expanded) 40.sp else 34.sp,
-                        fontWeight = FontWeight.Bold
+                } else {
+                    Text(
+                        text = days.toString(),
+                        style = TextStyle(
+                            color = WidgetColors.onTogether,
+                            fontSize = if (expanded) 40.sp else 34.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     )
-                )
-                Text(
-                    text = context.getString(R.string.days_together),
-                    style = TextStyle(
-                        color = WidgetColors.onTogetherSecondary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
+                    Text(
+                        text = context.getString(R.string.days_together),
+                        style = TextStyle(
+                            color = WidgetColors.onTogetherSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     )
-                )
-            }
-            if (expanded && !coupleLabel.isNullOrBlank()) {
-                Spacer(GlanceModifier.height(4.dp))
-                Text(
-                    text = coupleLabel,
-                    style = TextStyle(color = WidgetColors.onTogether, fontSize = 12.sp),
-                    maxLines = 1
-                )
-            }
-            if (stale != null) {
-                Spacer(GlanceModifier.height(4.dp))
-                Text(
-                    text = stale,
-                    style = TextStyle(color = WidgetColors.onTogetherSecondary, fontSize = 10.sp)
-                )
+                }
+                if (expanded && !coupleLabel.isNullOrBlank()) {
+                    Spacer(GlanceModifier.height(4.dp))
+                    Text(
+                        text = coupleLabel,
+                        style = TextStyle(color = WidgetColors.onTogether, fontSize = 12.sp),
+                        maxLines = 1
+                    )
+                }
+                if (stale != null) {
+                    Spacer(GlanceModifier.height(4.dp))
+                    Text(
+                        text = stale,
+                        style = TextStyle(color = WidgetColors.onTogetherSecondary, fontSize = 10.sp)
+                    )
+                }
             }
             if (expanded) {
                 Spacer(GlanceModifier.height(4.dp))
@@ -169,7 +176,7 @@ private fun UsWidgetContent(context: Context, snapshot: WidgetSnapshot) {
                 provider = ImageProvider(R.drawable.hug_duo),
                 contentDescription = null,
                 contentScale = ContentScale.Fit,
-                modifier = GlanceModifier.size(96.dp)
+                modifier = GlanceModifier.size(96.dp).clickable(openUs)
             )
         }
     }
