@@ -5,7 +5,13 @@ import {
   deriveRecipient,
   validateIdTokenClaims
 } from "../src/firebase.ts";
-import { handleRelayRequest } from "../src/index.ts";
+import {
+  createAccessTokenCache,
+  createIsolateDedupe,
+  createIsolateRateLimiter,
+  createMembersCache,
+  handleRelayRequest
+} from "../src/index.ts";
 
 const ENV = {
   FIREBASE_PROJECT_ID: "clingy-test",
@@ -13,7 +19,7 @@ const ENV = {
   FIREBASE_PRIVATE_KEY: "unused-in-mock"
 };
 
-function createDeps(overrides = {}) {
+function createDeps(overrides = {}, notifyAffection = true) {
   const seen = new Set();
   const counts = new Map();
   const sentPayloads = [];
@@ -38,7 +44,7 @@ function createDeps(overrides = {}) {
       }
       if (target.includes("/preferences/uid-b")) {
         return new Response(
-          JSON.stringify({ fields: { fcmToken: { stringValue: "tok-b-synthetic" } } }),
+          JSON.stringify({ fields: { notifyAffection: { booleanValue: notifyAffection }, fcmToken: { stringValue: "tok-b-synthetic" } } }),
           { status: 200 }
         );
       }
@@ -172,6 +178,20 @@ describe("Worker relay ADR 03", () => {
     assert.equal(payload.message.data.type, "sync");
   });
 
+  it("respects the recipient gesture opt-out", async () => {
+    const { deps, sentPayloads } = createDeps({}, false);
+    const makeReq = () =>
+      new Request("https://relay.example/notify", {
+        method: "POST",
+        headers: { Authorization: "Bearer valid-a", "Content-Type": "application/json" },
+        body: JSON.stringify({ eventId: "gesture:00000000-0000-0000-0000-000000000001", kind: "gesture" })
+      });
+
+    const first = await handleRelayRequest(makeReq(), ENV, deps);
+    assert.deepEqual(await first.json(), { status: "skipped" });
+    assert.equal(sentPayloads.length, 0);
+  });
+
   it("relays gesture kind silently with zero private payload and deduplicates eventId", async () => {
     const { deps, sentPayloads } = createDeps();
     const makeReq = () =>
@@ -188,7 +208,7 @@ describe("Worker relay ADR 03", () => {
 
     const msg = sentPayloads[0].message;
     assert.equal(msg.token, "tok-b-synthetic");
-    assert.equal(msg.android.priority, "NORMAL");
+    assert.equal(msg.android.priority, "HIGH");
     assert.equal(msg.data.kind, "gesture");
     assert.equal(msg.data.eventId, "gesture:00000000-0000-0000-0000-000000000001");
     assert.equal(msg.notification, undefined);
@@ -247,5 +267,105 @@ describe("private APK updates", () => {
     assert.equal((await handleRelayRequest(request(), env, setup([]))).status, 204);
     const deps = setup([release("0.4.0")], "https://example.org/asset");
     assert.equal((await handleRelayRequest(request("/apk?sha256=" + digest), env, deps)).status, 502);
+  });
+
+  it("rejects redirect URLs with credentials or non-443 ports and adds nosniff header", async () => {
+    for (const bad of [
+      "https://user:pass@release-assets.githubusercontent.com/asset",
+      "https://release-assets.githubusercontent.com:8443/asset"
+    ]) {
+      const res = await handleRelayRequest(request("/apk?sha256=" + digest), env, setup([release("0.4.0")], bad));
+      assert.equal(res.status, 502);
+      assert.equal(res.headers.get("x-content-type-options"), "nosniff");
+      assert.equal(res.headers.get("cache-control"), "private, no-store");
+    }
+    const okRes = await handleRelayRequest(request(), env, setup([release("0.4.0")]));
+    assert.equal(okRes.status, 200);
+    assert.equal(okRes.headers.get("x-content-type-options"), "nosniff");
+  });
+});
+
+describe("Worker security hardening", () => {
+  it("sets nosniff and no-store headers on JSON responses", async () => {
+    const { deps } = createDeps();
+    const res = await handleRelayRequest(new Request("https://relay.example/health"), ENV, deps);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(res.headers.get("cache-control"), "private, no-store");
+  });
+
+  it("rejects oversized /notify bodies by UTF-8 bytes and Content-Length", async () => {
+    const { deps, sentPayloads } = createDeps();
+    const bigMultiByte = JSON.stringify({ eventId: "é".repeat(600), kind: "agenda" });
+    assert.ok(bigMultiByte.length < 1024);
+    assert.ok(new TextEncoder().encode(bigMultiByte).byteLength > 1024);
+
+    const resUtf8 = await handleRelayRequest(
+      new Request("https://relay.example/notify", {
+        method: "POST",
+        headers: { Authorization: "Bearer valid-a", "Content-Type": "application/json" },
+        body: bigMultiByte
+      }),
+      ENV,
+      deps
+    );
+    assert.equal(resUtf8.status, 413);
+    assert.equal(sentPayloads.length, 0);
+
+    const resHeader = await handleRelayRequest(
+      new Request("https://relay.example/notify", {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer valid-a",
+          "Content-Type": "application/json",
+          "Content-Length": "2048"
+        },
+        body: JSON.stringify({ eventId: "small", kind: "agenda" })
+      }),
+      ENV,
+      deps
+    );
+    assert.equal(resHeader.status, 413);
+    assert.equal(sentPayloads.length, 0);
+  });
+
+  it("caches OAuth tokens and shared/access members across requests until expiry", async () => {
+    let mintCalls = 0;
+    const getToken = createAccessTokenCache(async (_email, _key, _fetchFn, nowSec) => {
+      mintCalls += 1;
+      return { token: `tok-${mintCalls}`, expiresAtSec: nowSec + 3000 };
+    });
+    assert.equal(await getToken(ENV, fetch, 1000), "tok-1");
+    assert.equal(await getToken(ENV, fetch, 3999), "tok-1");
+    assert.equal(mintCalls, 1);
+    assert.equal(await getToken(ENV, fetch, 4000), "tok-2");
+    assert.equal(mintCalls, 2);
+
+    let accessFetches = 0;
+    const getMembers = createMembersCache(60);
+    const mockFetch = async () => {
+      accessFetches += 1;
+      return Response.json({
+        fields: { members: { arrayValue: { values: [{ stringValue: "uid-a" }, { stringValue: "uid-b" }] } } }
+      });
+    };
+    assert.deepEqual((await getMembers(ENV, "tok-1", mockFetch, 1000, () => {})).members, ["uid-a", "uid-b"]);
+    assert.deepEqual((await getMembers(ENV, "tok-1", mockFetch, 1059, () => {})).members, ["uid-a", "uid-b"]);
+    assert.equal(accessFetches, 1);
+    assert.deepEqual((await getMembers(ENV, "tok-1", mockFetch, 1060, () => {})).members, ["uid-a", "uid-b"]);
+    assert.equal(accessFetches, 2);
+  });
+
+  it("enforces isolate-local rate limiting and deduplication without Cache API", () => {
+    const rl = createIsolateRateLimiter(60, 2);
+    assert.equal(rl("uid-a", 100), true);
+    assert.equal(rl("uid-a", 101), true);
+    assert.equal(rl("uid-a", 102), false);
+    assert.equal(rl("uid-a", 120), true);
+
+    const dedupe = createIsolateDedupe(300);
+    assert.equal(dedupe("evt-1", 100), false);
+    assert.equal(dedupe("evt-1", 399), true);
+    assert.equal(dedupe("evt-1", 400), false);
   });
 });

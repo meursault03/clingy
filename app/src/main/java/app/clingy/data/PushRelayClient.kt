@@ -2,8 +2,9 @@ package app.clingy.data
 
 import app.clingy.BuildConfig
 import java.io.OutputStreamWriter
-import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
+import javax.net.ssl.HttpsURLConnection
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -16,21 +17,34 @@ enum class RelayResult {
 }
 
 object PushRelayClient {
-    fun isConfigured(): Boolean = BuildConfig.SYNC_WORKER_URL.isNotBlank()
+    internal fun normalizeHttpsBaseUrl(raw: String): String? {
+        val trimmed = raw.trim().trimEnd('/')
+        if (trimmed.isEmpty() || !trimmed.startsWith("https://") || trimmed.any { it.isWhitespace() }) {
+            return null
+        }
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
+        if (uri.scheme != "https" || uri.host.isNullOrBlank()) return null
+        if (uri.rawUserInfo != null || uri.rawQuery != null || uri.rawFragment != null) return null
+        return trimmed
+    }
+
+    fun isConfigured(): Boolean = normalizeHttpsBaseUrl(BuildConfig.SYNC_WORKER_URL) != null
 
     suspend fun sendSyncSignal(
         idToken: String,
         event: PendingPushEvent
     ): RelayResult = withContext(Dispatchers.IO) {
-        val baseUrl = BuildConfig.SYNC_WORKER_URL.trim().trimEnd('/')
-        if (baseUrl.isEmpty()) return@withContext RelayResult.NOT_CONFIGURED
+        val baseUrl = normalizeHttpsBaseUrl(BuildConfig.SYNC_WORKER_URL)
+            ?: return@withContext RelayResult.NOT_CONFIGURED
         if (idToken.isBlank()) return@withContext RelayResult.RETRY
 
-        var connection: HttpURLConnection? = null
+        var connection: HttpsURLConnection? = null
         try {
             val url = URL("$baseUrl/notify")
-            connection = (url.openConnection() as HttpURLConnection).apply {
+            connection = (url.openConnection() as HttpsURLConnection).apply {
                 requestMethod = "POST"
+                instanceFollowRedirects = false
+                useCaches = false
                 connectTimeout = 8_000
                 readTimeout = 8_000
                 doOutput = true

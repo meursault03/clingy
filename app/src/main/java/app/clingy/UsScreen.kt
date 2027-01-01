@@ -34,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -60,6 +61,7 @@ import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.util.UUID
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -81,10 +83,22 @@ fun UsScreen(
     val days = remember(home, screen.today) { home.daysTogether(clock) }
     val dateFormat = remember { DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM) }
     var dateError by remember { mutableStateOf(false) }
+    val activeReaction = screen.companionState.activeReaction
+    // Ignore sends from before this screen opened. Partner reactions take priority.
+    var playedSentId by remember { mutableStateOf(screen.lastSentGesture?.id) }
+    val reaction = screen.duoReaction(playedSentId)
+    val consumeReaction: (UUID) -> Unit = { id ->
+        if (id == activeReaction?.id) onAcknowledgeReaction(id) else playedSentId = id
+    }
     var localFeedbackKind by remember { mutableStateOf<GestureKind?>(null) }
+    LaunchedEffect(reaction?.id) {
+        if (reaction != null && activeReaction == null) localFeedbackKind = reaction.kind
+        if (activeReaction != null) localFeedbackKind = null
+        delay(2000L)
+        localFeedbackKind = null
+    }
     var showDatePicker by remember { mutableStateOf(false) }
     val sleeping = screen.companionState.mood == CompanionMood.SLEEPING
-    val activeReaction = screen.companionState.activeReaction
 
     val selfLabel = home.names.self ?: stringResource(R.string.first)
     val partnerLabel = home.names.partner ?: stringResource(R.string.second)
@@ -216,12 +230,11 @@ fun UsScreen(
                     DuoScene(
                         modifier = Modifier.width(172.dp),
                         onHug = {
-                            localFeedbackKind = GestureKind.HUG
                             onSendGesture(GestureKind.HUG)
                         },
                         sleeping = sleeping,
-                        reaction = activeReaction,
-                        onReactionConsumed = onAcknowledgeReaction
+                        reaction = reaction,
+                        onReactionConsumed = consumeReaction
                     )
                 }
             } else {
@@ -234,12 +247,11 @@ fun UsScreen(
                     DuoScene(
                         modifier = Modifier.width(164.dp),
                         onHug = {
-                            localFeedbackKind = GestureKind.HUG
                             onSendGesture(GestureKind.HUG)
                         },
                         sleeping = sleeping,
-                        reaction = activeReaction,
-                        onReactionConsumed = onAcknowledgeReaction
+                        reaction = reaction,
+                        onReactionConsumed = consumeReaction
                     )
                 }
             }
@@ -266,7 +278,6 @@ fun UsScreen(
                         .clip(RoundedCornerShape(22.dp))
                         .background(if (isSleepingActive) Honey else colors.outline.copy(alpha = 0.14f))
                         .clickable {
-                            localFeedbackKind = kind
                             onSendGesture(kind)
                         }
                         .heightIn(min = 48.dp)

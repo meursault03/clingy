@@ -95,6 +95,27 @@ class CompanionsTest {
         assertEquals(setOf(GestureActor.SELF, GestureActor.PARTNER), map["a:2030-01-10"])
     }
 
+    @Test fun confirmedDuoActionsPlayOnceAfterIncomingReactions() {
+        val clock = Clock.fixed(Instant.EPOCH, ZoneOffset.UTC)
+        val gateway = LocalAgendaGateway(clock, Agenda())
+        val model = AgendaModel(clock, gateway)
+        val poke = GestureEvent(UUID.randomUUID(), GestureActor.PARTNER, GestureKind.POKE, createdAt = clock.instant())
+        gateway.receivePartnerGesture(poke)
+        model.sendGesture(GestureKind.HUG)
+        assertEquals(poke, model.screen.value.duoReaction(null))
+        model.acknowledgeReaction(poke.id)
+        var played: UUID? = null
+        for (kind in listOf(GestureKind.HUG, GestureKind.POKE, GestureKind.POKE, GestureKind.SURPRISE, GestureKind.GOODNIGHT)) {
+            if (kind != GestureKind.HUG) model.sendGesture(kind)
+            val reaction = requireNotNull(model.screen.value.duoReaction(played))
+            assertEquals(kind, reaction.kind)
+            played = reaction.id
+            assertNull(model.screen.value.duoReaction(played))
+        }
+        model.sendGesture(GestureKind.CHEER, "a:2030-01-10")
+        assertNull(model.screen.value.duoReaction(played))
+    }
+
     @Test fun agendaModelSendAcknowledgeAndIdempotentRetry() {
         val now = Instant.parse("2030-01-10T15:00:00Z")
         val clock = Clock.fixed(now, ZoneOffset.UTC)

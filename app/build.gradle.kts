@@ -1,3 +1,5 @@
+import java.net.URI
+
 plugins {
     id("com.android.application") version "9.0.1"
     id("org.jetbrains.kotlin.plugin.compose") version "2.2.10"
@@ -14,12 +16,28 @@ if (listOf("google-services.json", "src/debug/google-services.json", "src/releas
 
 val versionMajor = 0
 val versionMinor = 4
-val versionPatch = 0
+val versionPatch = 1
 
 android {
     namespace = "app.clingy"
     compileSdk = 36
-    val syncWorkerUrl = (System.getenv("CLINGY_SYNC_WORKER_URL") ?: "").replace("\"", "")
+    val rawSyncWorkerUrl = (System.getenv("CLINGY_SYNC_WORKER_URL") ?: "").trim().trimEnd('/')
+    val syncWorkerUrl = if (rawSyncWorkerUrl.isEmpty()) {
+        ""
+    } else {
+        val uri = runCatching { URI(rawSyncWorkerUrl) }.getOrNull()
+        if (uri == null ||
+            rawSyncWorkerUrl.any { it.isWhitespace() || it.isISOControl() } ||
+            uri.scheme != "https" ||
+            uri.host.isNullOrBlank() ||
+            uri.rawUserInfo != null ||
+            uri.rawQuery != null ||
+            uri.rawFragment != null
+        ) {
+            throw org.gradle.api.GradleException("CLINGY_SYNC_WORKER_URL must be empty or a valid https:// origin URL")
+        }
+        rawSyncWorkerUrl.replace("\\", "\\\\").replace("\"", "\\\"")
+    }
     defaultConfig {
         applicationId = "app.clingy"
         minSdk = 26

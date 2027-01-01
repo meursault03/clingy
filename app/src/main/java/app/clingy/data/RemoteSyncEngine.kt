@@ -79,6 +79,26 @@ object RemoteSyncEngine {
         }
         val home = parseHomeSpace(homeDoc, dir)
 
+        // A gesture needs only the member directory and its own confirmed document.
+        if (eventId != null && eventId.startsWith("gesture:")) {
+            val prefs = WidgetSnapshotStore.readNotificationPrefs(context)
+            if (!prefs.notifyAffection) return true
+            val rawId = eventId.removePrefix("gesture:")
+            if (runCatching { UUID.fromString(rawId).toString() }.getOrNull() != rawId) return true
+            val doc = try {
+                firestore.collection("gestures").document(rawId).get(Source.SERVER).await()
+            } catch (error: FirebaseFirestoreException) {
+                return error.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
+            }
+            val gesture = doc.data?.let { GestureMapper.toDomain(doc.id, it, dir) } ?: return true
+            if (gesture.from == GestureActor.PARTNER &&
+                !WidgetSnapshotStore.markAndCheckDuplicateEvent(context, eventId)
+            ) {
+                ReminderReceiver().postAffection(context, gesture.kind, eventId, prefs.hideLockScreenDetails)
+            }
+            return true
+        }
+
         val activitiesSnap = runCatching {
             firestore.collection("activities").get(source).await()
         }.getOrElse {
@@ -105,27 +125,9 @@ object RemoteSyncEngine {
         val agenda = Agenda(entries, exceptions)
         if (!eventId.isNullOrBlank()) {
             val prefs = WidgetSnapshotStore.readNotificationPrefs(context)
-            if (eventId.startsWith("gesture:")) {
-                val rawId = eventId.removePrefix("gesture:")
-                val gestureDoc = runCatching {
-                    firestore.collection("gestures").document(rawId).get(source).await()
-                }.getOrNull()
-                if (gestureDoc != null && gestureDoc.exists() && !gestureDoc.metadata.isFromCache) {
-                    val data = gestureDoc.data
-                    val gesture = data?.let { GestureMapper.toDomain(gestureDoc.id, it, dir) }
-                    if (gesture != null &&
-                        gesture.from == GestureActor.PARTNER &&
-                        prefs.notifyAffection &&
-                        !WidgetSnapshotStore.markAndCheckDuplicateEvent(context, eventId)
-                    ) {
-                        ReminderReceiver().postAffection(context, gesture.kind, eventId, prefs.hideLockScreenDetails)
-                    }
-                }
-            } else {
-                val notice = agenda.noticeFor(eventId, prefs)
-                if (notice != null && !WidgetSnapshotStore.markAndCheckDuplicateEvent(context, eventId)) {
-                    ReminderReceiver().postChange(context, notice, eventId, prefs.hideLockScreenDetails)
-                }
+            val notice = agenda.noticeFor(eventId, prefs)
+            if (notice != null && !WidgetSnapshotStore.markAndCheckDuplicateEvent(context, eventId)) {
+                ReminderReceiver().postChange(context, notice, eventId, prefs.hideLockScreenDetails)
             }
         }
         WidgetSnapshotStore.writeAuthorizedSnapshot(

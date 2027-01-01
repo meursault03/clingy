@@ -566,5 +566,6 @@ internal fun stableItemId(key: String): Long {
         hash = hash xor ch.code.toLong()
         hash *= 1099511628211L
     }
-    return if (hash == Long.MIN_VALUE) 0L else hash
+    // Glance reserves IDs through Long.MIN_VALUE / 2 for generated list items.
+    return hash and Long.MAX_VALUE
 }

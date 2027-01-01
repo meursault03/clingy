@@ -14,7 +14,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -48,7 +47,6 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.random.Random
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -121,7 +119,6 @@ fun DuoScene(
     val coverPath = remember { Path() }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val haptics = LocalHapticFeedback.current
-    val scope = rememberCoroutineScope()
     val interactionSource = remember { MutableInteractionSource() }
     val duoBitmap = ImageBitmap.imageResource(R.drawable.hug_duo)
 
@@ -131,7 +128,6 @@ fun DuoScene(
     val heartProgress = remember { Animatable(0f) }
     val reactionProgress = remember { Animatable(0f) }
     var activeReactionKind by remember { mutableStateOf<GestureKind?>(null) }
-    var hugJob by remember { mutableStateOf<Job?>(null) }
     val lifecycleState by lifecycle.currentStateAsState()
 
     // Event-driven irregular blinking: zero frame work during static pauses.
@@ -140,8 +136,6 @@ fun DuoScene(
         if (reducedMotion || blinkOverride != null || sleeping) {
             catBlink.snapTo(0f)
             dogBlink.snapTo(0f)
-            hugLid.snapTo(0f)
-            heartProgress.snapTo(0f)
             return@LaunchedEffect
         }
         try {
@@ -178,12 +172,10 @@ fun DuoScene(
         } finally {
             catBlink.snapTo(0f)
             dogBlink.snapTo(0f)
-            hugLid.snapTo(0f)
-            heartProgress.snapTo(0f)
         }
     }
 
-    // Play incoming partner gesture reaction once, then consume it so it never replays on reconnect.
+    // Only completed reactions are consumed. A pause or interruption can resume playback.
     LaunchedEffect(reaction?.id, reducedMotion, lifecycle) {
         val current = reaction ?: return@LaunchedEffect
         if (reducedMotion) {
@@ -225,11 +217,10 @@ fun DuoScene(
             } finally {
                 activeReactionKind = null
                 reactionProgress.snapTo(0f)
-                if (current.kind != GestureKind.GOODNIGHT) {
-                    hugLid.snapTo(0f)
-                }
-                onReactionConsumed(current.id)
+                hugLid.snapTo(0f)
+                heartProgress.snapTo(0f)
             }
+            onReactionConsumed(current.id)
         }
     }
 
@@ -246,24 +237,6 @@ fun DuoScene(
             ) {
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                 onHug()
-                if (!reducedMotion) {
-                    hugJob?.cancel()
-                    hugJob = scope.launch {
-                        hugLid.snapTo(0f)
-                        heartProgress.snapTo(0f)
-                        coroutineScope {
-                            launch {
-                                hugLid.animateTo(1f, tween(130))
-                                delay(430L)
-                                hugLid.animateTo(0f, tween(210))
-                            }
-                            launch {
-                                heartProgress.animateTo(1f, tween(980))
-                                heartProgress.snapTo(0f)
-                            }
-                        }
-                    }
-                }
             }
     ) {
         // Static restrained pose: zero whole-image squeezing, floating, or rocking.

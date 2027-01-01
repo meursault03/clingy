@@ -161,12 +161,14 @@ class WidgetSnapshotTest {
         assertSame(snapshot, noOp)
     }
 
-    @Test fun stableItemIdIsDeterministicAndAvoidsLongMinValue() {
+    @Test fun stableItemIdIsDeterministicAndAvoidsGlanceReservedRange() {
         val keyA = "${UUID.randomUUID()}:2030-01-10"
         val keyB = "${UUID.randomUUID()}:2030-01-11"
         assertEquals(stableItemId(keyA), stableItemId(keyA))
         assertNotEquals(stableItemId(keyA), stableItemId(keyB))
-        assertNotEquals(Long.MIN_VALUE, stableItemId(keyA))
+        repeat(256) { index ->
+            assertTrue(stableItemId("${UUID(0L, index.toLong())}:anytime") > Long.MIN_VALUE / 2)
+        }
     }
 
     @Test fun openNewActivityFromExternalOpensTodayEditorWithDefaultReminder() {

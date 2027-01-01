@@ -87,6 +87,11 @@ data class Screen(
     val companionState: CompanionState = CompanionState(),
     val lastSentGesture: GestureEvent? = null
 ) {
+    fun duoReaction(playedSentId: UUID?): GestureEvent? =
+        companionState.activeReaction ?: lastSentGesture?.takeIf {
+            it.id != playedSentId && it.kind != GestureKind.CHEER
+        }
+
     val cheeredOccurrences: Map<String, Set<GestureActor>>
         get() = cheeredOccurrenceRefs(gestures)
 

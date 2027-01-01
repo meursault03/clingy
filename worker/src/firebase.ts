@@ -102,12 +102,12 @@ export async function verifyFirebaseIdToken(
   return validateIdTokenClaims(claims, projectId, nowSec);
 }
 
-export async function mintServiceAccountAccessToken(
+export async function mintServiceAccountAccessTokenWithExpiry(
   clientEmail: string,
   privateKeyPem: string,
   fetchFn: typeof fetch,
   nowSec: number
-): Promise<string> {
+): Promise<{ token: string; expiresAtSec: number }> {
   const header = textToBase64Url(JSON.stringify({ alg: "RS256", typ: "JWT" }));
   const claimSet = textToBase64Url(
     JSON.stringify({
@@ -141,9 +141,23 @@ export async function mintServiceAccountAccessToken(
   if (!response.ok) {
     throw new Error(`oauth_exchange_failed_${response.status}`);
   }
-  const body = (await response.json()) as { access_token?: string };
+  const body = (await response.json()) as { access_token?: string; expires_in?: number };
   if (!body.access_token) throw new Error("oauth_token_missing");
-  return body.access_token;
+  const rawExpiresIn = typeof body.expires_in === "number" && Number.isFinite(body.expires_in)
+    ? body.expires_in
+    : 3600;
+  const ttlSec = Math.max(60, Math.min(3300, Math.floor(rawExpiresIn) - 300));
+  return { token: body.access_token, expiresAtSec: nowSec + ttlSec };
+}
+
+export async function mintServiceAccountAccessToken(
+  clientEmail: string,
+  privateKeyPem: string,
+  fetchFn: typeof fetch,
+  nowSec: number
+): Promise<string> {
+  const { token } = await mintServiceAccountAccessTokenWithExpiry(clientEmail, privateKeyPem, fetchFn, nowSec);
+  return token;
 }
 
 export function extractMembers(firestoreDoc: unknown): string[] | null {
@@ -171,7 +185,7 @@ export function buildSilentSyncPayload(fcmToken: string, eventId: string, kind: 
     message: {
       token: fcmToken,
       android: {
-        priority: "NORMAL"
+        priority: kind === "gesture" ? "HIGH" : "NORMAL"
       },
       data: {
         type: "sync",
