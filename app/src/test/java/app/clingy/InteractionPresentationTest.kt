@@ -13,6 +13,7 @@ import app.clingy.companions.GestureEvent
 import app.clingy.companions.GestureKind
 import app.clingy.companions.InteractionDestination
 import app.clingy.companions.unreadPartnerGestureCount
+import app.clingy.notifications.AgendaNotice
 import app.clingy.relationship.CoupleNames
 import app.clingy.relationship.HomeSpace
 import app.clingy.schedule.Agenda
@@ -25,6 +26,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.util.UUID
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -154,5 +156,28 @@ class InteractionPresentationTest {
             }
         }
         compose.onNodeWithContentDescription("New moments", useUnmergedTree = true).assertExists()
+    }
+
+    @Test
+    fun pushCopyHelpersNeverReturnGenericBodyText() {
+        val genericBodies = setOf("Open clingy to see details", "Tap to open clingy")
+        for (kind in GestureKind.entries) {
+            val copy = affectionPushCopy(context, kind, "Bia", if (kind == GestureKind.CHEER) "Run" else null, "seed-1")
+            assertFalse("Unexpected generic body for $kind: ${copy.body}", copy.body in genericBodies)
+            assertTrue(copy.body.contains("Bia"))
+        }
+        val nullKindCopy = affectionPushCopy(context, null, "Bia", null, "seed-null")
+        assertFalse(nullKindCopy.body in genericBodies)
+        assertTrue(nullKindCopy.body.contains("Bia"))
+
+        for (notice in AgendaNotice.entries) {
+            for (title in listOf("Doctor", null, "   ")) {
+                val copy = agendaChangePushCopy(context, notice, "Bia", title)
+                assertFalse("Unexpected generic title for $notice/$title: ${copy.title}", copy.title in genericBodies)
+                assertFalse("Unexpected generic body for $notice/$title: ${copy.body}", copy.body in genericBodies)
+                assertTrue(copy.body.contains("Bia"))
+                if (!title.isNullOrBlank()) assertTrue(copy.body.contains(title))
+            }
+        }
     }
 }

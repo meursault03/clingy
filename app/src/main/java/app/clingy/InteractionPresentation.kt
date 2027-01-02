@@ -152,40 +152,66 @@ data class PushCopy(
     val body: String
 )
 
+fun affectionPushCopy(
+    context: Context,
+    kind: GestureKind?,
+    partnerName: String?,
+    taskTitle: String? = null,
+    seed: String? = null
+): PushCopy {
+    val copy = gestureInteractionCopy(
+        context = context,
+        kind = kind,
+        from = GestureActor.PARTNER,
+        partnerName = partnerName,
+        taskTitle = taskTitle,
+        seed = seed
+    )
+    val labelRes = when (kind) {
+        GestureKind.HUG -> R.string.action_hug
+        GestureKind.POKE -> R.string.action_poke
+        GestureKind.SURPRISE -> R.string.action_surprise
+        GestureKind.CHEER -> R.string.action_cheer
+        GestureKind.GOODNIGHT -> R.string.action_goodnight
+        null -> R.string.app_name
+    }
+    return PushCopy(
+        title = "${copy.symbol} ${context.getString(labelRes)}",
+        body = copy.message
+    )
+}
+
 fun agendaChangePushCopy(
     context: Context,
     notice: AgendaNotice,
     partnerName: String?,
-    taskTitle: String?,
-    hidden: Boolean
+    taskTitle: String?
 ): PushCopy {
-    if (hidden) {
-        return PushCopy(
-            title = context.getString(R.string.app_name),
-            body = context.getString(R.string.notif_private_body)
-        )
-    }
     val partner = partnerName?.trim()?.takeIf { it.isNotEmpty() } ?: context.getString(R.string.second)
     val cleanTitle = taskTitle?.trim()?.takeIf { it.isNotEmpty() }
-    val body = context.getString(R.string.notif_open_clingy_body)
-    val title = when (notice) {
+    val titleRes = when (notice) {
+        AgendaNotice.CREATED -> R.string.notice_created
+        AgendaNotice.COMPLETED -> R.string.notice_completed
+        AgendaNotice.SHARED_EDIT -> R.string.notice_changed
+    }
+    val body = when (notice) {
         AgendaNotice.CREATED -> if (cleanTitle != null) {
             context.getString(R.string.notice_created_named, partner, cleanTitle)
         } else {
-            context.getString(R.string.notice_created)
+            context.getString(R.string.notice_created_partner, partner)
         }
         AgendaNotice.COMPLETED -> if (cleanTitle != null) {
             context.getString(R.string.notice_completed_named, partner, cleanTitle)
         } else {
-            context.getString(R.string.notice_completed)
+            context.getString(R.string.notice_completed_partner, partner)
         }
         AgendaNotice.SHARED_EDIT -> if (cleanTitle != null) {
             context.getString(R.string.notice_changed_named, partner, cleanTitle)
         } else {
-            context.getString(R.string.notice_changed)
+            context.getString(R.string.notice_changed_partner, partner)
         }
     }
-    return PushCopy(title = title, body = body)
+    return PushCopy(title = context.getString(titleRes), body = body)
 }
 
 fun formatRelativeTimestamp(

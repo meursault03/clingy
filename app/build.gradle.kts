@@ -16,7 +16,7 @@ if (listOf("google-services.json", "src/debug/google-services.json", "src/releas
 
 val versionMajor = 0
 val versionMinor = 4
-val versionPatch = 2
+val versionPatch = 3
 
 android {
     namespace = "app.clingy"

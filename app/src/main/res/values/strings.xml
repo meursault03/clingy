@@ -178,10 +178,12 @@
         <item quantity="one">%1$d h ago</item>
         <item quantity="other">%1$d h ago</item>
     </plurals>
-    <string name="notif_open_clingy_body">Tap to open clingy</string>
     <string name="notice_created_named">%1$s added %2$s</string>
     <string name="notice_completed_named">%1$s checked off %2$s</string>
     <string name="notice_changed_named">%1$s updated %2$s</string>
+    <string name="notice_created_partner">%1$s added an activity</string>
+    <string name="notice_completed_partner">%1$s checked off an activity</string>
+    <string name="notice_changed_partner">%1$s updated a shared activity</string>
     <string name="filter_all">All</string>
     <string name="previous_month">Previous month</string>
     <string name="next_month">Next month</string>

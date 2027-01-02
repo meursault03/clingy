@@ -6,6 +6,10 @@ Versioning follows [Semantic Versioning 2.0.0](https://semver.org/):
 - `1.0.0` — first stable release.
 - Android `versionCode` is derived monotonically as `major * 1_000_000 + minor * 10_000 + patch * 100`.
 
+## [0.4.3] - 2027-01-02
+- Fixed push notifications, activity reminders, and daily summary appearing generic (`"clingy"` / `"Open clingy to see details"`) on unlocked devices when `Hide details on lock screen` is enabled; lock-screen redaction now applies strictly to `publicVersion` via `VISIBILITY_PRIVATE`.
+- Removed generic `"Tap to open clingy"` body text from unlocked affection and agenda-change push notifications, pairing concise titles with `BigTextStyle` messages and partner-aware fallbacks.
+
 ## [0.4.2] - 2027-01-01
 - **Widgets & background reliability**: atomic optimistic toggles with targeted per-item rollback (including `TimeoutCancellationException` handling), selective widget invalidation via render fingerprints (`TodayWidget`-only on task toggles), offline timestamp preservation, >7-day offline recurring re-expansion, couple-timezone midnight rollover alarm, coalesced incoming FCM sync queue, synchronous FCM `eventId` persistence, boot receiver auth gating, and battery-friendly periodic reconciliation (60m with relay / 30m local).
 - **Sync, lifecycle & performance**: `sessionMutex`-guarded conflated snapshot publisher (80ms coalescing), `activitiesLoaded` guard before startup alarm reconciliation, `activityReminders` pruning to avoid the 200-key limit, atomic `AgendaModel` state updates, consolidated DataStore reads (bootstrap 7→1, reminders 3→1), hoisted `DateTimeFormatter`s, reused `DuoScene` `Path`s, external intent extra consumption, and `ON_RESUME` notification permission refresh.

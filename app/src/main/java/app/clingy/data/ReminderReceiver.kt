@@ -12,11 +12,11 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import app.clingy.MainActivity
 import app.clingy.R
+import app.clingy.affectionPushCopy
 import app.clingy.agendaChangePushCopy
-import app.clingy.companions.GestureActor
 import app.clingy.companions.GestureKind
 import app.clingy.companions.InteractionDestination
-import app.clingy.gestureInteractionCopy
+import app.clingy.companions.destination
 import app.clingy.notifications.AgendaNotice
 import app.clingy.widget.EXTRA_OPEN_TAB
 import app.clingy.widget.TAB_TODAY
@@ -108,34 +108,34 @@ class ReminderReceiver : BroadcastReceiver() {
         taskTitle: String? = null
     ) {
         ReminderScheduler.ensureChannels(context)
-        val copy = gestureInteractionCopy(
+        val pushCopy = affectionPushCopy(
             context = context,
             kind = kind,
-            from = GestureActor.PARTNER,
             partnerName = partnerName,
             taskTitle = taskTitle,
             seed = eventId
         )
-        val targetTab = when (copy.destination) {
+        val targetTab = when (kind.destination()) {
             InteractionDestination.TODAY -> TAB_TODAY
             InteractionDestination.US -> TAB_US
         }
-        val publicVersion = NotificationCompat.Builder(context, ReminderScheduler.CHANNEL_REMINDERS)
+        val builder = NotificationCompat.Builder(context, ReminderScheduler.CHANNEL_REMINDERS)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(context.getString(R.string.app_name))
-            .setContentText(context.getString(R.string.notif_private_body))
-            .build()
-        val title = if (hidden) context.getString(R.string.app_name) else "${copy.symbol} ${copy.message}"
-        val body = context.getString(if (hidden) R.string.notif_private_body else R.string.notif_open_clingy_body)
-        val notification = NotificationCompat.Builder(context, ReminderScheduler.CHANNEL_REMINDERS)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(title)
-            .setContentText(body)
+            .setContentTitle(pushCopy.title)
+            .setContentText(pushCopy.body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(pushCopy.body))
             .setVisibility(if (hidden) NotificationCompat.VISIBILITY_PRIVATE else NotificationCompat.VISIBILITY_PUBLIC)
-            .setPublicVersion(publicVersion)
             .setContentIntent(openTabPendingIntent(context, targetTab, eventId.hashCode()))
             .setAutoCancel(true)
-            .build()
+        if (hidden) {
+            val publicVersion = NotificationCompat.Builder(context, ReminderScheduler.CHANNEL_REMINDERS)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentTitle(context.getString(R.string.app_name))
+                .setContentText(context.getString(R.string.notif_private_body))
+                .build()
+            builder.setPublicVersion(publicVersion)
+        }
+        val notification = builder.build()
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
         ) {
@@ -160,23 +160,25 @@ class ReminderReceiver : BroadcastReceiver() {
             context = context,
             notice = notice,
             partnerName = partnerName,
-            taskTitle = taskTitle,
-            hidden = hidden
+            taskTitle = taskTitle
         )
-        val publicVersion = NotificationCompat.Builder(context, ReminderScheduler.CHANNEL_REMINDERS)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(context.getString(R.string.app_name))
-            .setContentText(context.getString(R.string.notif_private_body))
-            .build()
-        val notification = NotificationCompat.Builder(context, ReminderScheduler.CHANNEL_REMINDERS)
+        val builder = NotificationCompat.Builder(context, ReminderScheduler.CHANNEL_REMINDERS)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(pushCopy.title)
             .setContentText(pushCopy.body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(pushCopy.body))
             .setVisibility(if (hidden) NotificationCompat.VISIBILITY_PRIVATE else NotificationCompat.VISIBILITY_PUBLIC)
-            .setPublicVersion(publicVersion)
             .setContentIntent(openTodayPendingIntent(context, eventId.hashCode()))
             .setAutoCancel(true)
-            .build()
+        if (hidden) {
+            val publicVersion = NotificationCompat.Builder(context, ReminderScheduler.CHANNEL_REMINDERS)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentTitle(context.getString(R.string.app_name))
+                .setContentText(context.getString(R.string.notif_private_body))
+                .build()
+            builder.setPublicVersion(publicVersion)
+        }
+        val notification = builder.build()
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
         ) {
@@ -194,32 +196,28 @@ class ReminderReceiver : BroadcastReceiver() {
         meta: ReminderDisplayMeta,
         hideOnLockScreen: Boolean
     ) {
-        val genericTitle = context.getString(R.string.notif_private_title)
-        val genericBody = context.getString(R.string.notif_private_body)
-        val contentTitle = if (hideOnLockScreen) genericTitle else meta.title
-        val contentText = if (hideOnLockScreen) {
-            genericBody
-        } else {
-            meta.startTime?.let { context.getString(R.string.notif_starts_at, it) }
-                ?: context.getString(R.string.today)
-        }
+        val contentText = meta.startTime?.let { context.getString(R.string.notif_starts_at, it) }
+            ?: context.getString(R.string.today)
 
-        val publicVersion = NotificationCompat.Builder(context, ReminderScheduler.CHANNEL_REMINDERS)
+        val builder = NotificationCompat.Builder(context, ReminderScheduler.CHANNEL_REMINDERS)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(genericTitle)
-            .setContentText(genericBody)
-            .build()
-
-        val notification = NotificationCompat.Builder(context, ReminderScheduler.CHANNEL_REMINDERS)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(contentTitle)
+            .setContentTitle(meta.title)
             .setContentText(contentText)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setVisibility(if (hideOnLockScreen) NotificationCompat.VISIBILITY_PRIVATE else NotificationCompat.VISIBILITY_PUBLIC)
-            .setPublicVersion(publicVersion)
             .setAutoCancel(true)
             .setContentIntent(openTodayPendingIntent(context, key.hashCode()))
-            .build()
+
+        if (hideOnLockScreen) {
+            val publicVersion = NotificationCompat.Builder(context, ReminderScheduler.CHANNEL_REMINDERS)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentTitle(context.getString(R.string.notif_private_title))
+                .setContentText(context.getString(R.string.notif_private_body))
+                .build()
+            builder.setPublicVersion(publicVersion)
+        }
+
+        val notification = builder.build()
 
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
@@ -232,29 +230,33 @@ class ReminderReceiver : BroadcastReceiver() {
         }
     }
 
-    private fun postDailySummary(context: Context, openCount: Int, hideOnLockScreen: Boolean) {
+    internal fun postDailySummary(context: Context, openCount: Int, hideOnLockScreen: Boolean) {
         val title = context.getString(R.string.notif_summary_title)
         val text = if (openCount == 0) {
             context.getString(R.string.empty)
         } else {
             context.resources.getQuantityString(R.plurals.notif_summary_count, openCount, openCount)
         }
-        val publicVersion = NotificationCompat.Builder(context, ReminderScheduler.CHANNEL_SUMMARY)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(title)
-            .setContentText(context.getString(R.string.notif_private_body))
-            .build()
 
-        val notification = NotificationCompat.Builder(context, ReminderScheduler.CHANNEL_SUMMARY)
+        val builder = NotificationCompat.Builder(context, ReminderScheduler.CHANNEL_SUMMARY)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(title)
-            .setContentText(if (hideOnLockScreen) context.getString(R.string.notif_private_body) else text)
+            .setContentText(text)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setVisibility(if (hideOnLockScreen) NotificationCompat.VISIBILITY_PRIVATE else NotificationCompat.VISIBILITY_PUBLIC)
-            .setPublicVersion(publicVersion)
             .setAutoCancel(true)
             .setContentIntent(openTodayPendingIntent(context, 900_002))
-            .build()
+
+        if (hideOnLockScreen) {
+            val publicVersion = NotificationCompat.Builder(context, ReminderScheduler.CHANNEL_SUMMARY)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentTitle(title)
+                .setContentText(context.getString(R.string.notif_private_body))
+                .build()
+            builder.setPublicVersion(publicVersion)
+        }
+
+        val notification = builder.build()
 
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
