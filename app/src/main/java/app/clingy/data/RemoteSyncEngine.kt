@@ -4,12 +4,13 @@ import android.content.Context
 import app.clingy.companions.GestureActor
 import app.clingy.notifications.AgendaNotice
 import app.clingy.notifications.eventId
-import app.clingy.notifications.noticeFor
+import app.clingy.notifications.noticeDetailFor
 import app.clingy.relationship.CoupleNames
 import app.clingy.relationship.DEFAULT_COUPLE_ZONE
 import app.clingy.relationship.HomeSpace
-import app.clingy.schedule.Participant
+import app.clingy.resolveGestureTaskTitle
 import app.clingy.schedule.Agenda
+import app.clingy.schedule.Participant
 import app.clingy.schedule.SeriesException
 import app.clingy.widget.WidgetUpdater
 import com.google.firebase.FirebaseApp
@@ -24,9 +25,23 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeout
+
+enum class SyncOutcome {
+    SUCCESS,
+    TERMINAL_UNAUTHORIZED,
+    RETRYABLE_FAILURE
+}
 
 object RemoteSyncEngine {
+    private val syncMutex = Mutex()
+    private val toggleMutex = Mutex()
+
     fun getOrInitApp(context: Context): FirebaseApp? {
         FirebaseApp.getApps(context).firstOrNull()?.let { return it }
         val options = FirebaseOptions.fromResource(context) ?: return null
@@ -36,111 +51,197 @@ object RemoteSyncEngine {
         return FirebaseApp.initializeApp(context, options)
     }
 
-    suspend fun pullAndRefreshWidgets(context: Context, preferServer: Boolean = true, eventId: String? = null): Boolean {
+    private suspend fun clearUnauthorizedSession(context: Context): SyncOutcome {
+        ReminderScheduler.cancelAll(context)
+        SyncScheduler.cancelAll(context)
+        WidgetSnapshotStore.clearSession(context)
+        WidgetUpdater.updateAll(context, force = true)
+        return SyncOutcome.TERMINAL_UNAUTHORIZED
+    }
+
+    suspend fun pullAndRefreshWidgets(
+        context: Context,
+        preferServer: Boolean = true,
+        eventId: String? = null,
+        forceWidgetUpdate: Boolean = false
+    ): Boolean = pullAndRefreshWidgetsOutcome(
+        context = context,
+        preferServer = preferServer,
+        eventId = eventId,
+        forceWidgetUpdate = forceWidgetUpdate
+    ) == SyncOutcome.SUCCESS
+
+    suspend fun pullAndRefreshWidgetsOutcome(
+        context: Context,
+        preferServer: Boolean = true,
+        eventId: String? = null,
+        forceWidgetUpdate: Boolean = false
+    ): SyncOutcome {
         val app = getOrInitApp(context) ?: run {
-            WidgetUpdater.updateAll(context)
-            return false
+            WidgetUpdater.updateAll(context, force = forceWidgetUpdate)
+            return SyncOutcome.TERMINAL_UNAUTHORIZED
         }
         val auth = FirebaseAuth.getInstance(app)
         val user = auth.currentUser
         if (user == null || user.isAnonymous) {
-            ReminderScheduler.cancelAll(context)
-            WidgetSnapshotStore.clearSession(context)
-            WidgetUpdater.updateAll(context)
-            return false
+            return clearUnauthorizedSession(context)
         }
         val firestore = FirebaseFirestore.getInstance(app)
         val source = if (preferServer) Source.SERVER else Source.DEFAULT
-        val accessDoc = runCatching {
-            firestore.collection("shared").document("access").get(source).await()
-        }.getOrElse { error ->
-            if (error is FirebaseFirestoreException && error.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
-                ReminderScheduler.cancelAll(context)
-                WidgetSnapshotStore.clearSession(context)
-                WidgetUpdater.updateAll(context)
-                return false
-            }
-            runCatching {
-                firestore.collection("shared").document("access").get(Source.CACHE).await()
-            }.getOrNull() ?: return false
-        }
 
-        val dir = parseMemberDirectory(user.uid, accessDoc) ?: run {
-            ReminderScheduler.cancelAll(context)
-            WidgetSnapshotStore.clearSession(context)
-            WidgetUpdater.updateAll(context)
-            return false
-        }
-
-        val homeDoc = runCatching {
-            firestore.collection("shared").document("home").get(source).await()
-        }.getOrElse {
-            runCatching { firestore.collection("shared").document("home").get(Source.CACHE).await() }.getOrNull()
-        }
-        val home = parseHomeSpace(homeDoc, dir)
-
-        // A gesture needs only the member directory and its own confirmed document.
+        // A gesture needs only the member directory, home names, and its own confirmed document.
         if (eventId != null && eventId.startsWith("gesture:")) {
+            val accessDoc = try {
+                firestore.collection("shared").document("access").get(source).await()
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: FirebaseFirestoreException) {
+                if (error.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                    return clearUnauthorizedSession(context)
+                }
+                runCatching { firestore.collection("shared").document("access").get(Source.CACHE).await() }
+                    .getOrNull() ?: return SyncOutcome.RETRYABLE_FAILURE
+            } catch (_: Exception) {
+                return SyncOutcome.RETRYABLE_FAILURE
+            }
+            val dir = parseMemberDirectory(user.uid, accessDoc) ?: return clearUnauthorizedSession(context)
             val prefs = WidgetSnapshotStore.readNotificationPrefs(context)
-            if (!prefs.notifyAffection) return true
+            if (!prefs.notifyAffection) return SyncOutcome.SUCCESS
             val rawId = eventId.removePrefix("gesture:")
-            if (runCatching { UUID.fromString(rawId).toString() }.getOrNull() != rawId) return true
+            if (runCatching { UUID.fromString(rawId).toString() }.getOrNull() != rawId) return SyncOutcome.SUCCESS
             val doc = try {
                 firestore.collection("gestures").document(rawId).get(Source.SERVER).await()
+            } catch (cancel: CancellationException) {
+                throw cancel
             } catch (error: FirebaseFirestoreException) {
-                return error.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
+                return if (error.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                    SyncOutcome.SUCCESS
+                } else {
+                    SyncOutcome.RETRYABLE_FAILURE
+                }
+            } catch (_: Exception) {
+                return SyncOutcome.RETRYABLE_FAILURE
             }
-            val gesture = doc.data?.let { GestureMapper.toDomain(doc.id, it, dir) } ?: return true
+            val gesture = doc.data?.let { GestureMapper.toDomain(doc.id, it, dir) } ?: return SyncOutcome.SUCCESS
             if (gesture.from == GestureActor.PARTNER &&
                 !WidgetSnapshotStore.markAndCheckDuplicateEvent(context, eventId)
             ) {
-                ReminderReceiver().postAffection(context, gesture.kind, eventId, prefs.hideLockScreenDetails)
+                val homeDoc = runCatching {
+                    firestore.collection("shared").document("home").get(Source.CACHE).await()
+                }.getOrNull()
+                val partnerName = homeDoc?.let { parseHomeSpace(it, dir).names.partner }
+                    ?: WidgetSnapshotStore.readSnapshot(context).names.partner
+                val taskTitle = gesture.occurrenceRef?.let { ref ->
+                    resolveGestureTaskTitle(WidgetSnapshotStore.readCachedAgenda(context), ref)
+                }
+                ReminderReceiver().postAffection(
+                    context = context,
+                    kind = gesture.kind,
+                    eventId = eventId,
+                    hidden = prefs.hideLockScreenDetails,
+                    partnerName = partnerName,
+                    taskTitle = taskTitle
+                )
             }
-            return true
+            return SyncOutcome.SUCCESS
         }
 
-        val activitiesSnap = runCatching {
-            firestore.collection("activities").get(source).await()
-        }.getOrElse {
-            runCatching { firestore.collection("activities").get(Source.CACHE).await() }.getOrNull() ?: return false
-        }
-        val entries = activitiesSnap.documents.mapNotNull { doc ->
-            val data = doc.data ?: return@mapNotNull null
-            ActivityMapper.toDomain(doc.id, data, dir, pending = doc.metadata.hasPendingWrites())
-        }
-
-        val exceptionsSnap = runCatching {
-            firestore.collectionGroup("exceptions").get(source).await()
-        }.getOrElse {
-            runCatching { firestore.collectionGroup("exceptions").get(Source.CACHE).await() }.getOrNull()
-        }
-        val exceptions = exceptionsSnap?.documents?.mapNotNull { doc ->
-            val data = doc.data ?: return@mapNotNull null
-            ExceptionMapper.toDomain(data, dir, pending = doc.metadata.hasPendingWrites())
-        }.orEmpty()
-
-        if (eventId != null && (activitiesSnap.metadata.isFromCache || exceptionsSnap?.metadata?.isFromCache != false)) {
-            return false
-        }
-        val agenda = Agenda(entries, exceptions)
-        if (!eventId.isNullOrBlank()) {
-            val prefs = WidgetSnapshotStore.readNotificationPrefs(context)
-            val notice = agenda.noticeFor(eventId, prefs)
-            if (notice != null && !WidgetSnapshotStore.markAndCheckDuplicateEvent(context, eventId)) {
-                ReminderReceiver().postChange(context, notice, eventId, prefs.hideLockScreenDetails)
+        return syncMutex.withLock {
+            val accessDoc = try {
+                firestore.collection("shared").document("access").get(source).await()
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: FirebaseFirestoreException) {
+                if (error.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                    return@withLock clearUnauthorizedSession(context)
+                }
+                runCatching {
+                    firestore.collection("shared").document("access").get(Source.CACHE).await()
+                }.getOrNull() ?: return@withLock SyncOutcome.RETRYABLE_FAILURE
+            } catch (_: Exception) {
+                return@withLock SyncOutcome.RETRYABLE_FAILURE
             }
+
+            val dir = parseMemberDirectory(user.uid, accessDoc) ?: return@withLock clearUnauthorizedSession(context)
+
+            val homeDoc = try {
+                firestore.collection("shared").document("home").get(source).await()
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                runCatching { firestore.collection("shared").document("home").get(Source.CACHE).await() }.getOrNull()
+            }
+            val home = parseHomeSpace(homeDoc, dir)
+
+            val activitiesSnap = try {
+                firestore.collection("activities").get(source).await()
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                runCatching { firestore.collection("activities").get(Source.CACHE).await() }.getOrNull()
+                    ?: return@withLock SyncOutcome.RETRYABLE_FAILURE
+            }
+            val entries = activitiesSnap.documents.mapNotNull { doc ->
+                val data = doc.data ?: return@mapNotNull null
+                ActivityMapper.toDomain(doc.id, data, dir, pending = doc.metadata.hasPendingWrites())
+            }
+
+            val exceptionsSnap = try {
+                firestore.collectionGroup("exceptions").get(source).await()
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                runCatching { firestore.collectionGroup("exceptions").get(Source.CACHE).await() }.getOrNull()
+            }
+            val exceptions = exceptionsSnap?.documents?.mapNotNull { doc ->
+                val data = doc.data ?: return@mapNotNull null
+                ExceptionMapper.toDomain(data, dir, pending = doc.metadata.hasPendingWrites())
+            }.orEmpty()
+
+            val queuedIds = WidgetSnapshotStore.peekIncomingEventIds(context)
+            val allEventIds = buildList {
+                if (!eventId.isNullOrBlank()) add(eventId)
+                for (id in queuedIds) {
+                    if (id !in this) add(id)
+                }
+            }
+            val fromCache = activitiesSnap.metadata.isFromCache || exceptionsSnap?.metadata?.isFromCache != false
+            if (allEventIds.isNotEmpty() && fromCache) {
+                return@withLock SyncOutcome.RETRYABLE_FAILURE
+            }
+
+            val agenda = Agenda(entries, exceptions)
+            if (allEventIds.isNotEmpty()) {
+                val prefs = WidgetSnapshotStore.readNotificationPrefs(context)
+                for (id in allEventIds) {
+                    val detail = agenda.noticeDetailFor(id, prefs) ?: continue
+                    if (!WidgetSnapshotStore.markAndCheckDuplicateEvent(context, id)) {
+                        ReminderReceiver().postChange(
+                            context = context,
+                            notice = detail.notice,
+                            eventId = id,
+                            hidden = prefs.hideLockScreenDetails,
+                            partnerName = home.names.partner,
+                            taskTitle = detail.title
+                        )
+                    }
+                }
+                if (queuedIds.isNotEmpty()) {
+                    WidgetSnapshotStore.removeIncomingEventIds(context, queuedIds)
+                }
+            }
+            WidgetSnapshotStore.writeAuthorizedSnapshot(
+                context = context,
+                agenda = agenda,
+                home = home,
+                updatedAtMs = System.currentTimeMillis(),
+                offline = activitiesSnap.metadata.isFromCache
+            )
+            ReminderScheduler.reconcileFromSnapshot(context)
+            WidgetUpdater.updateIfChanged(context, force = forceWidgetUpdate)
+            flushPendingPushEvents(context)
+            SyncOutcome.SUCCESS
         }
-        WidgetSnapshotStore.writeAuthorizedSnapshot(
-            context = context,
-            agenda = agenda,
-            home = home,
-            updatedAtMs = System.currentTimeMillis(),
-            offline = activitiesSnap.metadata.isFromCache
-        )
-        ReminderScheduler.reconcileFromSnapshot(context)
-        WidgetUpdater.updateAll(context)
-        flushPendingPushEvents(context)
-        return true
     }
 
     suspend fun toggleOccurrenceCompletion(
@@ -149,56 +250,83 @@ object RemoteSyncEngine {
         originalDate: LocalDate?,
         isRecurring: Boolean,
         targetCompleted: Boolean
-    ): Boolean {
-        val previous = WidgetSnapshotStore.applyOptimisticToggle(
+    ): Boolean = toggleMutex.withLock {
+        val previousCompleted = WidgetSnapshotStore.applyOptimisticToggle(
             context = context,
             entryId = entryId,
             originalDate = originalDate,
             isRecurring = isRecurring,
             targetCompleted = targetCompleted
         )
-        if (previous != null) {
-            WidgetUpdater.updateAll(context)
+        if (previousCompleted != null) {
+            WidgetUpdater.updateToday(context, force = true)
         }
 
         suspend fun rollbackOrRefresh(): Boolean {
-            val refreshed = pullAndRefreshWidgets(context, preferServer = true)
-            if (!refreshed && previous != null) {
-                WidgetSnapshotStore.restoreItems(context, previous.items)
-                WidgetUpdater.updateAll(context)
+            if (previousCompleted != null) {
+                WidgetSnapshotStore.revertOptimisticToggle(
+                    context = context,
+                    entryId = entryId,
+                    originalDate = originalDate,
+                    isRecurring = isRecurring,
+                    previousCompleted = previousCompleted
+                )
+            }
+            val refreshed = pullAndRefreshWidgetsOutcome(context, preferServer = true) == SyncOutcome.SUCCESS
+            if (!refreshed && previousCompleted != null) {
+                WidgetUpdater.updateToday(context, force = true)
             }
             return false
         }
 
         val nowMs = System.currentTimeMillis()
-        val app = getOrInitApp(context) ?: return rollbackOrRefresh()
-        val user = FirebaseAuth.getInstance(app).currentUser ?: return rollbackOrRefresh()
-        if (user.isAnonymous) return rollbackOrRefresh()
+        val app = getOrInitApp(context) ?: return@withLock rollbackOrRefresh()
+        val user = FirebaseAuth.getInstance(app).currentUser ?: return@withLock rollbackOrRefresh()
+        if (user.isAnonymous) return@withLock rollbackOrRefresh()
         val firestore = FirebaseFirestore.getInstance(app)
 
-        val accessDoc = runCatching {
-            firestore.collection("shared").document("access").get().await()
-        }.getOrNull() ?: return rollbackOrRefresh()
-        val dir = parseMemberDirectory(user.uid, accessDoc) ?: return rollbackOrRefresh()
+        val accessDoc = try {
+            firestore.collection("shared").document("access").get(Source.DEFAULT).await()
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            return@withLock rollbackOrRefresh()
+        }
+        val dir = parseMemberDirectory(user.uid, accessDoc) ?: return@withLock rollbackOrRefresh()
 
         val ref = firestore.collection("activities").document(entryId.toString())
-        val currentDoc = runCatching { ref.get(Source.DEFAULT).await() }.getOrNull() ?: return rollbackOrRefresh()
-        val currentData = currentDoc.data ?: return rollbackOrRefresh()
-        val base = ActivityMapper.toDomain(currentDoc.id, currentData, dir, pending = false) ?: return rollbackOrRefresh()
+        val currentDoc = try {
+            ref.get(Source.DEFAULT).await()
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            return@withLock rollbackOrRefresh()
+        }
+        val currentData = currentDoc.data ?: return@withLock rollbackOrRefresh()
+        val base = ActivityMapper.toDomain(currentDoc.id, currentData, dir, pending = false)
+            ?: return@withLock rollbackOrRefresh()
         if (base.isDeleted || !base.details.participant.allows(Participant.FIRST) ||
             isRecurring != (base.details.repeat != null) || (isRecurring && originalDate == null)
         ) {
-            return rollbackOrRefresh()
+            return@withLock rollbackOrRefresh()
         }
+        val offline = accessDoc.metadata.isFromCache || currentDoc.metadata.isFromCache
+
         if (isRecurring && originalDate != null) {
             val exRef = firestore.collection("activities")
                 .document(entryId.toString())
                 .collection("exceptions")
                 .document(originalDate.toString())
-            val existingDoc = runCatching { exRef.get(Source.DEFAULT).await() }.getOrNull()
+            val existingDoc = try {
+                exRef.get(Source.DEFAULT).await()
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                null
+            }
             val existing = existingDoc?.data?.let { ExceptionMapper.toDomain(it, dir) }
             if (existing?.skipped == true || existing?.overrideDetails?.participant == Participant.SECOND) {
-                return rollbackOrRefresh()
+                return@withLock rollbackOrRefresh()
             }
             val nextEx = if (existing == null) {
                 SeriesException(
@@ -217,12 +345,28 @@ object RemoteSyncEngine {
             }
             val event = PendingPushEvent(AgendaNotice.COMPLETED.eventId(null, nextEx), "agenda", nowMs)
             WidgetSnapshotStore.enqueuePendingPush(context, event)
-            return try {
-                exRef.set(ExceptionMapper.toDocument(nextEx, dir)).await()
-                WidgetSnapshotStore.recordCommitSent(context, System.currentTimeMillis())
+            val setTask = exRef.set(ExceptionMapper.toDocument(nextEx, dir))
+            if (offline) {
+                WidgetSnapshotStore.applyCommittedException(context, nextEx.copy(pending = true), nowMs, offline = true)
+                ReminderScheduler.reconcileFromSnapshot(context)
+                WidgetUpdater.updateToday(context)
+                SyncScheduler.enqueuePushFlush(context)
+                return@withLock true
+            }
+            return@withLock try {
+                withTimeout(10_000L) { setTask.await() }
+                val doneAt = System.currentTimeMillis()
+                WidgetSnapshotStore.recordCommitSent(context, doneAt)
+                WidgetSnapshotStore.applyCommittedException(context, nextEx.copy(pending = false), doneAt, offline = false)
+                ReminderScheduler.reconcileFromSnapshot(context)
+                WidgetUpdater.updateToday(context)
                 flushPendingPushEvents(context)
-                pullAndRefreshWidgets(context, preferServer = true)
                 true
+            } catch (_: TimeoutCancellationException) {
+                WidgetSnapshotStore.removePendingPush(context, event.eventId)
+                rollbackOrRefresh()
+            } catch (cancel: CancellationException) {
+                throw cancel
             } catch (_: Exception) {
                 WidgetSnapshotStore.removePendingPush(context, event.eventId)
                 rollbackOrRefresh()
@@ -245,12 +389,28 @@ object RemoteSyncEngine {
             createdAtMs = nowMs
         )
         WidgetSnapshotStore.enqueuePendingPush(context, event)
-        return try {
-            ref.set(payload).await()
-            WidgetSnapshotStore.recordCommitSent(context, System.currentTimeMillis())
+        val setTask = ref.set(payload)
+        if (offline) {
+            WidgetSnapshotStore.applyCommittedEntry(context, next.copy(pending = true), nowMs, offline = true)
+            ReminderScheduler.reconcileFromSnapshot(context)
+            WidgetUpdater.updateToday(context)
+            SyncScheduler.enqueuePushFlush(context)
+            return@withLock true
+        }
+        return@withLock try {
+            withTimeout(10_000L) { setTask.await() }
+            val doneAt = System.currentTimeMillis()
+            WidgetSnapshotStore.recordCommitSent(context, doneAt)
+            WidgetSnapshotStore.applyCommittedEntry(context, next.copy(pending = false), doneAt, offline = false)
+            ReminderScheduler.reconcileFromSnapshot(context)
+            WidgetUpdater.updateToday(context)
             flushPendingPushEvents(context)
-            pullAndRefreshWidgets(context, preferServer = true)
             true
+        } catch (_: TimeoutCancellationException) {
+            WidgetSnapshotStore.removePendingPush(context, event.eventId)
+            rollbackOrRefresh()
+        } catch (cancel: CancellationException) {
+            throw cancel
         } catch (_: Exception) {
             WidgetSnapshotStore.removePendingPush(context, event.eventId)
             rollbackOrRefresh()

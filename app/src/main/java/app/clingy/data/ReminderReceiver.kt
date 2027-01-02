@@ -12,11 +12,16 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import app.clingy.MainActivity
 import app.clingy.R
+import app.clingy.agendaChangePushCopy
+import app.clingy.companions.GestureActor
 import app.clingy.companions.GestureKind
+import app.clingy.companions.InteractionDestination
+import app.clingy.gestureInteractionCopy
 import app.clingy.notifications.AgendaNotice
 import app.clingy.widget.EXTRA_OPEN_TAB
 import app.clingy.widget.TAB_TODAY
 import app.clingy.widget.TAB_US
+import app.clingy.widget.WidgetUpdater
 import java.time.Instant
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -31,6 +36,14 @@ class ReminderReceiver : BroadcastReceiver() {
 
         CoroutineScope(Dispatchers.IO).launch {
             try {
+                if (type == ReminderScheduler.TYPE_MIDNIGHT_ROLLOVER) {
+                    val widgetSnap = WidgetSnapshotStore.readSnapshot(appContext)
+                    if (widgetSnap.authorized) {
+                        WidgetUpdater.updateIfChanged(appContext, snapshotOverride = widgetSnap)
+                        ReminderScheduler.scheduleMidnightRollover(appContext, widgetSnap.zoneId)
+                    }
+                    return@launch
+                }
                 if (!hasNotificationPermission(appContext)) return@launch
                 ReminderScheduler.ensureChannels(appContext)
                 val snap = WidgetSnapshotStore.readReminderSnapshot(appContext)
@@ -48,6 +61,7 @@ class ReminderReceiver : BroadcastReceiver() {
                         if (!snap.prefs.dailySummaryEnabled) return@launch
                         val widgetSnap = WidgetSnapshotStore.readSnapshot(appContext)
                         val today = Instant.now().atZone(snap.zoneId).toLocalDate()
+                        if (WidgetSnapshotStore.markAndCheckDailySummaryFired(appContext, today)) return@launch
                         val openCount = widgetSnap.itemsOn(today).count { !it.completed }
                         postDailySummary(appContext, openCount, snap.prefs.hideLockScreenDetails)
                         // Schedule the next day's summary alarm.
@@ -85,27 +99,41 @@ class ReminderReceiver : BroadcastReceiver() {
     private fun openTodayPendingIntent(context: Context, requestCode: Int): PendingIntent =
         openTabPendingIntent(context, TAB_TODAY, requestCode)
 
-    internal fun postAffection(context: Context, kind: GestureKind, eventId: String, hidden: Boolean) {
+    internal fun postAffection(
+        context: Context,
+        kind: GestureKind,
+        eventId: String,
+        hidden: Boolean,
+        partnerName: String? = null,
+        taskTitle: String? = null
+    ) {
         ReminderScheduler.ensureChannels(context)
-        val titleRes = when (kind) {
-            GestureKind.HUG -> R.string.notice_affection_hug
-            GestureKind.POKE -> R.string.notice_affection_poke
-            GestureKind.SURPRISE -> R.string.notice_affection_surprise
-            GestureKind.CHEER -> R.string.notice_affection_cheer
-            GestureKind.GOODNIGHT -> R.string.notice_affection_goodnight
+        val copy = gestureInteractionCopy(
+            context = context,
+            kind = kind,
+            from = GestureActor.PARTNER,
+            partnerName = partnerName,
+            taskTitle = taskTitle,
+            seed = eventId
+        )
+        val targetTab = when (copy.destination) {
+            InteractionDestination.TODAY -> TAB_TODAY
+            InteractionDestination.US -> TAB_US
         }
         val publicVersion = NotificationCompat.Builder(context, ReminderScheduler.CHANNEL_REMINDERS)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(context.getString(R.string.app_name))
             .setContentText(context.getString(R.string.notif_private_body))
             .build()
+        val title = if (hidden) context.getString(R.string.app_name) else "${copy.symbol} ${copy.message}"
+        val body = context.getString(if (hidden) R.string.notif_private_body else R.string.notif_open_clingy_body)
         val notification = NotificationCompat.Builder(context, ReminderScheduler.CHANNEL_REMINDERS)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(context.getString(if (hidden) R.string.app_name else titleRes))
-            .setContentText(context.getString(R.string.notif_private_body))
+            .setContentTitle(title)
+            .setContentText(body)
             .setVisibility(if (hidden) NotificationCompat.VISIBILITY_PRIVATE else NotificationCompat.VISIBILITY_PUBLIC)
             .setPublicVersion(publicVersion)
-            .setContentIntent(openTabPendingIntent(context, TAB_US, eventId.hashCode()))
+            .setContentIntent(openTabPendingIntent(context, targetTab, eventId.hashCode()))
             .setAutoCancel(true)
             .build()
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
@@ -119,18 +147,33 @@ class ReminderReceiver : BroadcastReceiver() {
         }
     }
 
-    internal fun postChange(context: Context, notice: AgendaNotice, eventId: String, hidden: Boolean) {
+    internal fun postChange(
+        context: Context,
+        notice: AgendaNotice,
+        eventId: String,
+        hidden: Boolean,
+        partnerName: String? = null,
+        taskTitle: String? = null
+    ) {
         ReminderScheduler.ensureChannels(context)
-        val title = when (notice) {
-            AgendaNotice.CREATED -> R.string.notice_created
-            AgendaNotice.COMPLETED -> R.string.notice_completed
-            AgendaNotice.SHARED_EDIT -> R.string.notice_changed
-        }
+        val pushCopy = agendaChangePushCopy(
+            context = context,
+            notice = notice,
+            partnerName = partnerName,
+            taskTitle = taskTitle,
+            hidden = hidden
+        )
+        val publicVersion = NotificationCompat.Builder(context, ReminderScheduler.CHANNEL_REMINDERS)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(context.getString(R.string.app_name))
+            .setContentText(context.getString(R.string.notif_private_body))
+            .build()
         val notification = NotificationCompat.Builder(context, ReminderScheduler.CHANNEL_REMINDERS)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(context.getString(if (hidden) R.string.app_name else title))
-            .setContentText(context.getString(R.string.notif_private_body))
-            .setVisibility(if (hidden) NotificationCompat.VISIBILITY_SECRET else NotificationCompat.VISIBILITY_PUBLIC)
+            .setContentTitle(pushCopy.title)
+            .setContentText(pushCopy.body)
+            .setVisibility(if (hidden) NotificationCompat.VISIBILITY_PRIVATE else NotificationCompat.VISIBILITY_PUBLIC)
+            .setPublicVersion(publicVersion)
             .setContentIntent(openTodayPendingIntent(context, eventId.hashCode()))
             .setAutoCancel(true)
             .build()

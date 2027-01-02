@@ -48,18 +48,23 @@ import java.time.Clock
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 
 fun createFirebaseGateway(context: Context, clock: Clock): AgendaGateway? {
@@ -72,7 +77,16 @@ class FirebaseAgendaGateway(
     private val app: FirebaseApp,
     private val clock: Clock
 ) : AgendaGateway {
+    private data class PublishRequest(
+        val agenda: Agenda,
+        val home: HomeSpace,
+        val offline: Boolean,
+        val nowMs: Long
+    )
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val sessionMutex = Mutex()
+    private val publishRequests = MutableStateFlow<PublishRequest?>(null)
     private val auth: FirebaseAuth = FirebaseAuth.getInstance(app)
     private var firestore: FirebaseFirestore = configuredFirestore()
     private var activitiesListener: ListenerRegistration? = null
@@ -118,10 +132,44 @@ class FirebaseAgendaGateway(
 
     init {
         scope.launch {
-            prefsState.value = WidgetSnapshotStore.readNotificationPrefs(context)
-            remindersState.value = WidgetSnapshotStore.readActivityReminders(context)
-            refreshDiagnostics()
-            refreshSession()
+            publishRequests.filterNotNull().collect {
+                delay(80L)
+                sessionMutex.withLock {
+                    if (directory == null) {
+                        publishRequests.value = null
+                        return@withLock
+                    }
+                    val latest = publishRequests.value ?: return@withLock
+                    publishRequests.value = null
+                    WidgetSnapshotStore.writeAuthorizedSnapshot(
+                        context = context,
+                        agenda = latest.agenda,
+                        home = latest.home,
+                        updatedAtMs = latest.nowMs,
+                        offline = latest.offline
+                    )
+                    ReminderScheduler.reconcile(
+                        context = context,
+                        agenda = latest.agenda,
+                        zoneId = latest.home.zoneId,
+                        prefs = prefsState.value,
+                        activityReminders = remindersState.value,
+                        clock = clock
+                    )
+                    WidgetUpdater.updateIfChanged(context)
+                    refreshDiagnostics()
+                }
+            }
+        }
+        scope.launch {
+            val bootstrap = WidgetSnapshotStore.readBootstrapState(context, PushRelayClient.isConfigured())
+            prefsState.value = bootstrap.notificationPreferences
+            remindersState.value = bootstrap.activityReminders
+            diagState.value = bootstrap.diagnostics
+            seenGesturesState.value = bootstrap.seenGestureIds
+            sessionMutex.withLock {
+                refreshSessionLocked(bootstrap)
+            }
         }
     }
 
@@ -136,7 +184,7 @@ class FirebaseAgendaGateway(
         diagState.value = WidgetSnapshotStore.readDiagnostics(context, PushRelayClient.isConfigured())
     }
 
-    private suspend fun refreshSession(): SpaceAccess {
+    private suspend fun refreshSessionLocked(prefetched: GatewayBootstrapState? = null): SpaceAccess {
         stopListeners()
         seededSelfName = false
         hasSyncedServerOnce = false
@@ -168,21 +216,29 @@ class FirebaseAgendaGateway(
             state.value = SyncSnapshot(SpaceAccess.Denied)
             return SpaceAccess.Denied
         }
+        val bootstrap = prefetched ?: WidgetSnapshotStore.readBootstrapState(context, PushRelayClient.isConfigured())
         directory = resolved
         val access = SpaceAccess.Authorized(Participant.FIRST)
         state.value = SyncSnapshot(access, loading = true)
-        prefsState.value = WidgetSnapshotStore.readNotificationPrefs(context)
-        remindersState.value = WidgetSnapshotStore.readActivityReminders(context)
-        seenGesturesState.value = WidgetSnapshotStore.readSeenGestureIds(context)
+        prefsState.value = bootstrap.notificationPreferences
+        remindersState.value = bootstrap.activityReminders
+        seenGesturesState.value = bootstrap.seenGestureIds
+        diagState.value = bootstrap.diagnostics
+        restoring = bootstrap.pendingWrites
         attachHomeListener(resolved)
         attachPrefsListener(user.uid)
         attachGesturesListener(resolved)
-        restoring = WidgetSnapshotStore.pendingWrites(context)
         attachActivitiesListener(resolved, access)
         attachExceptionsListener(resolved, access)
         SyncScheduler.schedulePeriodicReconciliation(context)
         scope.launch {
-            val token = runCatching { FirebaseMessaging.getInstance().token.await() }.getOrNull()
+            val token = try {
+                FirebaseMessaging.getInstance().token.await()
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                null
+            }
             if (!token.isNullOrBlank()) {
                 RemoteSyncEngine.registerFcmToken(context, token)
                 refreshDiagnostics()
@@ -194,12 +250,14 @@ class FirebaseAgendaGateway(
 
     private suspend fun clearLocalUnauthorized() {
         directory = null
+        publishRequests.value = null
         homeState.value = HomeSpace()
         gesturesState.value = emptyList()
         seenGesturesState.value = emptySet()
         ReminderScheduler.cancelAll(context)
+        SyncScheduler.cancelAll(context)
         WidgetSnapshotStore.clearSession(context)
-        WidgetUpdater.updateAll(context)
+        WidgetUpdater.updateAll(context, force = true)
     }
 
     private suspend fun resolveDirectory(uid: String): MemberDirectory? {
@@ -249,14 +307,16 @@ class FirebaseAgendaGateway(
                 scope.launch {
                     WidgetSnapshotStore.writeNotificationPrefs(context, parsedPrefs)
                     WidgetSnapshotStore.writeActivityReminders(context, parsedReminders)
-                    ReminderScheduler.reconcile(
-                        context = context,
-                        agenda = state.value.agenda,
-                        zoneId = homeState.value.zoneId,
-                        prefs = parsedPrefs,
-                        activityReminders = parsedReminders,
-                        clock = clock
-                    )
+                    if (activitiesLoaded) {
+                        ReminderScheduler.reconcile(
+                            context = context,
+                            agenda = state.value.agenda,
+                            zoneId = homeState.value.zoneId,
+                            prefs = parsedPrefs,
+                            activityReminders = parsedReminders,
+                            clock = clock
+                        )
+                    }
                 }
             }
     }
@@ -334,26 +394,12 @@ class FirebaseAgendaGateway(
     }
 
     private fun publishSnapshotAndReminders(agenda: Agenda, home: HomeSpace, offline: Boolean) {
-        val nowMs = System.currentTimeMillis()
-        scope.launch {
-            WidgetSnapshotStore.writeAuthorizedSnapshot(
-                context = context,
-                agenda = agenda,
-                home = home,
-                updatedAtMs = nowMs,
-                offline = offline
-            )
-            ReminderScheduler.reconcile(
-                context = context,
-                agenda = agenda,
-                zoneId = home.zoneId,
-                prefs = prefsState.value,
-                activityReminders = remindersState.value,
-                clock = clock
-            )
-            WidgetUpdater.updateAll(context)
-            refreshDiagnostics()
-        }
+        publishRequests.value = PublishRequest(
+            agenda = agenda,
+            home = home,
+            offline = offline,
+            nowMs = System.currentTimeMillis()
+        )
     }
 
     override suspend fun create(draft: Draft): WriteResult {
@@ -408,7 +454,11 @@ class FirebaseAgendaGateway(
             pending = true
         )
         val payload = ActivityMapper.toDocument(next, dir, homeState.value.zoneId)
-        return commitWrite(next, payload, ConflictAction.DeleteEntry(base))
+        val result = commitWrite(next, payload, ConflictAction.DeleteEntry(base))
+        if (result is WriteResult.Applied && remindersState.value.containsKey(base.id)) {
+            setActivityReminder(base.id, null)
+        }
+        return result
     }
 
     override suspend fun setOccurrenceCompleted(occurrence: Occurrence, done: Boolean): WriteResult {
@@ -592,16 +642,25 @@ class FirebaseAgendaGateway(
         return try {
             task.await()
             true
+        } catch (cancel: CancellationException) {
+            throw cancel
         } catch (_: Exception) {
             false
         }
     }
 
     override suspend fun setActivityReminder(activityId: UUID, minutesBefore: Int?): Boolean {
-        val updated = if (minutesBefore == null) {
-            remindersState.value - activityId
+        val baseMap = if (activitiesLoaded) {
+            val activeIds = state.value.agenda.activeEntries.mapTo(HashSet()) { it.id }
+            activeIds += activityId
+            remindersState.value.filterKeys { it in activeIds }
         } else {
-            remindersState.value + (activityId to minutesBefore)
+            remindersState.value
+        }
+        val updated = if (minutesBefore == null) {
+            baseMap - activityId
+        } else {
+            baseMap + (activityId to minutesBefore)
         }
         remindersState.value = updated
         WidgetSnapshotStore.writeActivityReminders(context, updated)
@@ -614,6 +673,8 @@ class FirebaseAgendaGateway(
         return try {
             task.await()
             true
+        } catch (cancel: CancellationException) {
+            throw cancel
         } catch (_: Exception) {
             false
         }
@@ -688,6 +749,8 @@ class FirebaseAgendaGateway(
             }
             publishSnapshotAndReminders(state.value.agenda, next, state.value.offline)
             true
+        } catch (cancel: CancellationException) {
+            throw cancel
         } catch (_: Exception) {
             homeState.value = previous
             event?.let { WidgetSnapshotStore.removePendingPush(context, it.eventId) }
@@ -793,10 +856,12 @@ class FirebaseAgendaGateway(
         return ActivityMapper.toDomain(doc.id, data, dir, pending = false)
     }
 
-    override suspend fun signInWithGoogleIdToken(idToken: String): SpaceAccess {
-        return try {
+    override suspend fun signInWithGoogleIdToken(idToken: String): SpaceAccess = sessionMutex.withLock {
+        try {
             auth.signInWithCredential(GoogleAuthProvider.getCredential(idToken, null)).await()
-            refreshSession()
+            refreshSessionLocked()
+        } catch (cancel: CancellationException) {
+            throw cancel
         } catch (_: Exception) {
             state.value = SyncSnapshot(SpaceAccess.SignedOut)
             SpaceAccess.SignedOut
@@ -853,6 +918,8 @@ class FirebaseAgendaGateway(
             }
             WidgetSnapshotStore.removePendingPush(context, pendingEvent.eventId)
             false
+        } catch (cancel: CancellationException) {
+            throw cancel
         } catch (_: Exception) {
             WidgetSnapshotStore.removePendingPush(context, pendingEvent.eventId)
             false
@@ -865,8 +932,9 @@ class FirebaseAgendaGateway(
         seenGesturesState.value = seenGesturesState.value + ids
     }
 
-    override suspend fun signOut() {
+    override suspend fun signOut() = sessionMutex.withLock {
         stopListeners()
+        publishRequests.value = null
         directory = null
         restoring = emptyList()
         exceptionsFromCache = true
@@ -874,7 +942,7 @@ class FirebaseAgendaGateway(
         SyncScheduler.cancelAll(context)
         ReminderScheduler.cancelAll(context)
         WidgetSnapshotStore.clearSession(context)
-        WidgetUpdater.updateAll(context)
+        WidgetUpdater.updateAll(context, force = true)
         directory = null
         homeState.value = HomeSpace()
         prefsState.value = NotificationPreferences()

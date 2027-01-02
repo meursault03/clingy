@@ -1,6 +1,7 @@
 package app.clingy
 
 import app.clingy.data.LocalAgendaGateway
+import app.clingy.data.WIDGET_STALE_THRESHOLD_MS
 import app.clingy.data.WidgetItem
 import app.clingy.data.WidgetSnapshot
 import app.clingy.notifications.NotificationPreferences
@@ -11,6 +12,7 @@ import java.time.Clock
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
+import java.time.ZoneId
 import java.time.ZoneOffset
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
@@ -191,5 +193,45 @@ class WidgetSnapshotTest {
         assertNull(state.editor?.original)
         assertEquals(day, state.editor?.draft?.date)
         assertEquals(15, state.editor?.reminderMinutes)
+    }
+
+    @Test fun renderFingerprintsSkipFreshTimestampChurnAndDetectStaleAndContentChanges() {
+        val baseMs = Instant.parse("2030-01-10T12:00:00Z").toEpochMilli()
+        val item = WidgetItem(
+            id = UUID.randomUUID(),
+            title = "Coffee",
+            participant = Participant.FIRST,
+            date = day,
+            start = LocalTime.of(9, 0),
+            endDate = null,
+            end = null,
+            completed = false
+        )
+        val fresh1 = WidgetSnapshot(authorized = true, updatedAtMs = baseMs, zoneId = ZoneOffset.UTC, items = listOf(item))
+        val fresh2 = fresh1.copy(updatedAtMs = baseMs + 60_000L)
+        assertEquals(fresh1.todayRenderFingerprint(baseMs + 90_000L), fresh2.todayRenderFingerprint(baseMs + 90_000L))
+        assertEquals(fresh1.usRenderFingerprint(baseMs + 90_000L), fresh2.usRenderFingerprint(baseMs + 90_000L))
+
+        val toggled = fresh1.copy(items = listOf(item.copy(completed = true)))
+        assertNotEquals(fresh1.todayRenderFingerprint(baseMs), toggled.todayRenderFingerprint(baseMs))
+        assertEquals(fresh1.usRenderFingerprint(baseMs), toggled.usRenderFingerprint(baseMs))
+
+        val afterStale = baseMs + WIDGET_STALE_THRESHOLD_MS + 1_000L
+        assertNotEquals(fresh1.todayRenderFingerprint(baseMs), fresh1.todayRenderFingerprint(afterStale))
+        assertNotEquals(fresh1.usRenderFingerprint(baseMs), fresh1.usRenderFingerprint(afterStale))
+    }
+
+    @Test fun usRenderFingerprintTracksMidnightRolloverInCoupleZone() {
+        val fortaleza = ZoneId.of("America/Fortaleza") // UTC-3
+        val snap = WidgetSnapshot(
+            authorized = true,
+            updatedAtMs = Instant.parse("2030-01-11T02:55:00Z").toEpochMilli(),
+            sinceDate = LocalDate.of(2028, 1, 1),
+            zoneId = fortaleza
+        )
+        val beforeMidnight = Instant.parse("2030-01-11T02:59:50Z").toEpochMilli() // 23:59:50 Jan 10
+        val afterMidnight = Instant.parse("2030-01-11T03:00:05Z").toEpochMilli()  // 00:00:05 Jan 11
+        assertNotEquals(snap.usRenderFingerprint(beforeMidnight), snap.usRenderFingerprint(afterMidnight))
+        assertNotEquals(snap.todayRenderFingerprint(beforeMidnight), snap.todayRenderFingerprint(afterMidnight))
     }
 }

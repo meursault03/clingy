@@ -1,9 +1,9 @@
 # clingy
 *CLINGY Loves It, Never Guilt-trips You.*
 
-Agenda Android privada para duas pessoas (RF01–RF07, RF09 e RF10 implementados até `0.4.0` / `versionCode 40000`). Projeto Kotlin e Jetpack Compose em um módulo `app`. Interface em inglês, documentação em português.
+Agenda Android privada para duas pessoas (RF01–RF07, RF09 e RF10 implementados até `0.4.2` / `versionCode 40200`). Projeto Kotlin e Jetpack Compose em um módulo `app`. Interface em inglês, documentação em português.
 
-## Estado atual (0.4.0)
+## Estado atual (0.4.2)
 - **Today & Calendar (RF04)**: projeção unificada com filtro (`All` / pessoa, preservando `Together`), itens abertos antes de concluídos, eventos atravessando meia-noite, **Anytime** separado e estados distintos de carregamento, vazio, offline sem cache e erro.
 - **Recorrência (RF05)**: diária, semanal com múltiplos dias, mensal e anual, intervalo positivo e data final inclusiva opcional; regras de salto para 31/01 e 29/02; edição/conclusão/movimentação/omissão de ocorrência individual e divisão atômica ("this and following").
 - **Lembretes e notificações (RF06)**: preferências independentes por participante em `preferences/{uid}`, lembrete pessoal por atividade, recusa graciosa de permissão (`POST_NOTIFICATIONS`), privacidade na tela de bloqueio e agendamento inexato (`AlarmManager.setAndAllowWhileIdle`, sem permissão de alarme exato).

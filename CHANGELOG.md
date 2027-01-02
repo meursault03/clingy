@@ -6,6 +6,17 @@ Versioning follows [Semantic Versioning 2.0.0](https://semver.org/):
 - `1.0.0` — first stable release.
 - Android `versionCode` is derived monotonically as `major * 1_000_000 + minor * 10_000 + patch * 100`.
 
+## [0.4.2] - 2027-01-01
+- **Widgets & background reliability**: atomic optimistic toggles with targeted per-item rollback (including `TimeoutCancellationException` handling), selective widget invalidation via render fingerprints (`TodayWidget`-only on task toggles), offline timestamp preservation, >7-day offline recurring re-expansion, couple-timezone midnight rollover alarm, coalesced incoming FCM sync queue, synchronous FCM `eventId` persistence, boot receiver auth gating, and battery-friendly periodic reconciliation (60m with relay / 30m local).
+- **Sync, lifecycle & performance**: `sessionMutex`-guarded conflated snapshot publisher (80ms coalescing), `activitiesLoaded` guard before startup alarm reconciliation, `activityReminders` pruning to avoid the 200-key limit, atomic `AgendaModel` state updates, consolidated DataStore reads (bootstrap 7→1, reminders 3→1), hoisted `DateTimeFormatter`s, reused `DuoScene` `Path`s, external intent extra consumption, and `ON_RESUME` notification permission refresh.
+- **Worker relay**: `createIsolateDedupeStore` + `unmarkDedupe` on retryable 502 failures so client retries are not dropped as deduplicated.
+- **Notifications & moments**: centralized `InteractionPresentation` with 3 deterministic copy variations per `GestureKind` (keyed by `eventId`), task-aware `CHEER` routing to `Today`, `VISIBILITY_PRIVATE` + redacted `publicVersion` on hidden agenda change notices, daily summary double-fire guard, `Recent moments` feed on `Us`, and subtle unread badge on the `Us` tab.
+
+## [0.4.1] - 2027-01-01
+- Fixed Today widget list item IDs and improved pet reaction playback, including recovery after interruptions and feedback for sent gestures.
+- Improved partner affection alerts by verifying gesture events against Firestore and honoring notification preferences and deduplication.
+- Hardened the push relay and update endpoints, including HTTPS-only relay configuration, request limits, security headers and bounded caches. Added tests for widget snapshots, companion reactions, relay configuration and Worker behavior.
+
 ## [0.4.0] - 2027-01-01
 - **RF09 Synced interactions**: pure domain `app.clingy.companions` (`Gestures.kt`), **Hug**, **Poke**, **Surprise**, and **Goodnight** on `Us`, **Cheer** on completed tasks in `Today` / `Calendar`, sleeping pose until 07:00 in the couple timezone (preserving 4 cat whiskers and mouthless cat), reduced-motion textual confirmation, immutable create-only `gestures/{id}` Firestore rules + emulator test, silent `"gesture"` Cloudflare Worker relay, DataStore `seen_gesture_ids` no-replay deduplication, and unhidden `Affection moments` notification toggle.
 - **Today widget fix & redesign**: `SizeMode.Exact`, scrollable Glance `LazyColumn` with deterministic FNV-1a IDs, non-nested click targets, 48dp vector checkboxes, optimistic local completion with rollback on failure, quick `+` New Activity deep link, open-count / `All done` badge, and `hug_duo` empty state. Added `.appWidgetBackground()` and non-nested refresh click to `UsWidget`.

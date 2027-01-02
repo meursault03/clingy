@@ -46,6 +46,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.*
 import app.clingy.companions.GestureActor
 import app.clingy.companions.GestureKind
+import app.clingy.companions.unreadPartnerGestureCount
 import app.clingy.relationship.CoupleNames
 import app.clingy.schedule.*
 import java.time.Clock
@@ -119,7 +120,10 @@ fun Participant.label(names: CoupleNames = CoupleNames()) = when (this) {
     Participant.TOGETHER -> stringResource(R.string.together)
 }
 
-fun LocalDate.label(): String = format(DateTimeFormatter.ofPattern("EEE, MMM d"))
+private val DAY_LABEL_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("EEE, MMM d")
+private val WEEKDAY_SHORT_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("EEE")
+
+fun LocalDate.label(): String = format(DAY_LABEL_FORMAT)
 
 @Composable
 fun Today(
@@ -137,7 +141,8 @@ fun Today(
     onOpenSettings: (Boolean) -> Unit = {},
     onUndoDelete: () -> Unit = {},
     onSendGesture: (GestureKind, String?) -> Unit = { _, _ -> },
-    onAcknowledgeReaction: (UUID) -> Unit = {}
+    onAcknowledgeReaction: (UUID) -> Unit = {},
+    onAcknowledgeReactions: (Collection<UUID>) -> Unit = { ids -> ids.forEach(onAcknowledgeReaction) }
 ) {
     val completed = stringResource(R.string.completed)
     val reopened = stringResource(R.string.reopened)
@@ -223,7 +228,9 @@ fun Today(
                         onOpenSettings = { onOpenSettings(false) },
                         onOpenNotifications = { onOpenSettings(true) },
                         onSendGesture = { kind -> onSendGesture(kind, null) },
-                        onAcknowledgeReaction = onAcknowledgeReaction
+                        onAcknowledgeReaction = onAcknowledgeReaction,
+                        onAcknowledgeReactions = onAcknowledgeReactions,
+                        onOpenToday = { onOpenTab(AppTab.TODAY) }
                     )
                 }
             }
@@ -231,13 +238,16 @@ fun Today(
         }
         HorizontalDivider(Modifier.padding(horizontal = 10.dp), color = colors.outline.copy(alpha = .35f))
         Row(Modifier.fillMaxWidth().padding(8.dp, 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            val hasUnreadMoments = remember(screen.gestures, screen.seenGestureIds) {
+                unreadPartnerGestureCount(screen.gestures, screen.seenGestureIds) > 0
+            }
             Row(
                 Modifier.weight(1f).horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 TabLabel(R.string.today, screen.tab == AppTab.TODAY, reducedMotion) { onOpenTab(AppTab.TODAY) }
                 TabLabel(R.string.calendar, screen.tab == AppTab.CALENDAR, reducedMotion) { onOpenTab(AppTab.CALENDAR) }
-                TabLabel(R.string.us, screen.tab == AppTab.US, reducedMotion) { onOpenTab(AppTab.US) }
+                TabLabel(R.string.us, screen.tab == AppTab.US, reducedMotion, hasBadge = hasUnreadMoments) { onOpenTab(AppTab.US) }
             }
             Spacer(Modifier.width(10.dp))
             val desc = stringResource(R.string.add_activity)
@@ -291,7 +301,16 @@ private fun TodayListContent(
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val artHeight = minOf(158.dp, maxHeight * 0.21f)
         val art = maxHeight >= 540.dp && !large && day != null
-        val todayState = remember(screen) { screen.todayState }
+        val todayState = remember(
+            screen.agenda,
+            screen.tab,
+            screen.date,
+            screen.filter,
+            screen.loadError,
+            screen.emptyCacheOffline,
+            screen.loading
+        ) { screen.todayState }
+        val cheeredByOccurrence = remember(screen.gestures) { screen.cheeredOccurrences }
         LazyColumn(Modifier.fillMaxSize()) {
             item {
                 Row(
@@ -372,7 +391,7 @@ private fun TodayListContent(
                     }
                 }
                 is TodayState.Content -> items(todayState.occurrences, key = { it.stableKey }) { occ ->
-                    val cheers = screen.cheeredOccurrences[occ.stableKey].orEmpty()
+                    val cheers = cheeredByOccurrence[occ.stableKey].orEmpty()
                     ActivityRow(
                         occurrence = occ,
                         displayedDay = day,
@@ -486,13 +505,20 @@ internal fun FilterStrip(
 }
 
 @Composable
-private fun TabLabel(label: Int, active: Boolean, reducedMotion: Boolean, click: () -> Unit) {
+private fun TabLabel(
+    label: Int,
+    active: Boolean,
+    reducedMotion: Boolean,
+    hasBadge: Boolean = false,
+    click: () -> Unit
+) {
     val barWidth by animateDpAsState(
         targetValue = if (active) 32.dp else 0.dp,
         animationSpec = if (reducedMotion) tween(0) else tween(200),
         label = "tabUnderline"
     )
     val interaction = remember { MutableInteractionSource() }
+    val badgeDesc = stringResource(R.string.unread_moments_badge)
     Column(
         Modifier
             .pressScale(interaction, reducedMotion = reducedMotion, targetScale = 0.94f)
@@ -502,11 +528,21 @@ private fun TabLabel(label: Int, active: Boolean, reducedMotion: Boolean, click:
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        Text(
-            stringResource(label),
-            color = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-            fontWeight = FontWeight.Bold
-        )
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(
+                stringResource(label),
+                color = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                fontWeight = FontWeight.Bold
+            )
+            if (hasBadge) {
+                Box(
+                    Modifier
+                        .size(7.dp)
+                        .background(MaterialTheme.colorScheme.primary, CircleShape)
+                        .semantics { contentDescription = badgeDesc }
+                )
+            }
+        }
         Box(
             Modifier
                 .padding(top = 4.dp)
@@ -623,7 +659,7 @@ internal fun ActivityRow(
                                 add(
                                     stringResource(
                                         R.string.ends_on_time,
-                                        item.endDate.format(DateTimeFormatter.ofPattern("EEE")),
+                                        item.endDate.format(WEEKDAY_SHORT_FORMAT),
                                         item.end.toString()
                                     )
                                 )

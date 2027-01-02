@@ -47,7 +47,6 @@ import app.clingy.data.WidgetSnapshot
 import app.clingy.data.WidgetSnapshotStore
 import app.clingy.schedule.Participant
 import java.time.Instant
-import java.time.format.DateTimeFormatter
 
 class TodayWidgetReceiver : GlanceAppWidgetReceiver() {
     override val glanceAppWidget: GlanceAppWidget = TodayWidget()
@@ -97,8 +96,8 @@ private fun TodayWidgetContent(context: Context, snapshot: WidgetSnapshot) {
 
     val nowMs = System.currentTimeMillis()
     val today = Instant.ofEpochMilli(nowMs).atZone(snapshot.zoneId).toLocalDate()
-    val dateLabel = today.format(DateTimeFormatter.ofPattern("EEE, MMM d"))
-    val shortDateLabel = today.format(DateTimeFormatter.ofPattern("MMM d"))
+    val dateLabel = today.format(WIDGET_DATE_FORMAT)
+    val shortDateLabel = today.format(WIDGET_SHORT_DATE_FORMAT)
     val items = snapshot.itemsOn(today)
     val openCount = items.count { !it.completed }
     val stale = staleCaption(context, snapshot.updatedAtMs, nowMs, snapshot.offline, snapshot.zoneId)

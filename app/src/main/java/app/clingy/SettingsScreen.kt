@@ -39,6 +39,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -59,6 +60,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.clingy.notifications.NotificationPreferences
 import app.clingy.notifications.ReminderOffset
 import app.clingy.relationship.CoupleNames
@@ -72,6 +76,8 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
+
+private val TIME_SECONDS_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
 
 @Composable
 fun SettingsScreen(
@@ -116,6 +122,20 @@ fun SettingsScreen(
         hasNotifPermission = granted
     }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                hasNotifPermission = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     LaunchedEffect(focusNotifications) {
         if (focusNotifications) {
             scrollState.animateScrollTo(scrollState.maxValue / 2)
@@ -129,8 +149,7 @@ fun SettingsScreen(
 
     fun formatInstant(instant: Instant?): String {
         if (instant == null) return "—"
-        return instant.atZone(home.zoneId).toLocalTime()
-            .format(DateTimeFormatter.ofPattern("HH:mm:ss"))
+        return instant.atZone(home.zoneId).toLocalTime().format(TIME_SECONDS_FORMAT)
     }
 
     BackHandler(onBack = onClose)

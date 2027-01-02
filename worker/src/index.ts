@@ -24,6 +24,7 @@ export interface RelayDeps {
   getAccessToken: (env: RelayEnv, nowSec: number) => Promise<string>;
   getMembers?: (env: RelayEnv, accessToken: string, nowSec: number) => Promise<string[] | null>;
   checkAndMarkDedupe: (eventId: string) => Promise<boolean>;
+  unmarkDedupe?: (eventId: string) => Promise<void>;
   checkRateLimit: (uid: string, nowSec: number) => Promise<boolean>;
   log: (entry: Record<string, unknown>) => void;
 }
@@ -162,20 +163,30 @@ export function createIsolateRateLimiter(
   };
 }
 
-export function createIsolateDedupe(ttlSec = DEDUPE_TTL_SEC) {
+export function createIsolateDedupeStore(ttlSec = DEDUPE_TTL_SEC) {
   const seen = new Map<string, number>();
-  return (eventId: string, nowSec: number): boolean => {
-    const expiresAt = seen.get(eventId);
-    if (expiresAt !== undefined && nowSec < expiresAt) return true;
-    if (seen.size >= MAX_ISOLATE_CACHE_ENTRIES) {
-      for (const [key, exp] of seen) {
-        if (nowSec >= exp) seen.delete(key);
+  return {
+    checkAndMark(eventId: string, nowSec: number): boolean {
+      const expiresAt = seen.get(eventId);
+      if (expiresAt !== undefined && nowSec < expiresAt) return true;
+      if (seen.size >= MAX_ISOLATE_CACHE_ENTRIES) {
+        for (const [key, exp] of seen) {
+          if (nowSec >= exp) seen.delete(key);
+        }
+        if (seen.size >= MAX_ISOLATE_CACHE_ENTRIES) seen.clear();
       }
-      if (seen.size >= MAX_ISOLATE_CACHE_ENTRIES) seen.clear();
+      seen.set(eventId, nowSec + ttlSec);
+      return false;
+    },
+    unmark(eventId: string): void {
+      seen.delete(eventId);
     }
-    seen.set(eventId, nowSec + ttlSec);
-    return false;
   };
+}
+
+export function createIsolateDedupe(ttlSec = DEDUPE_TTL_SEC) {
+  const store = createIsolateDedupeStore(ttlSec);
+  return (eventId: string, nowSec: number): boolean => store.checkAndMark(eventId, nowSec);
 }
 
 export async function handleRelayRequest(
@@ -283,6 +294,7 @@ export async function handleRelayRequest(
     return json(200, { status: "no_token" });
   }
   if (!prefRes.ok) {
+    await deps.unmarkDedupe?.(eventId);
     deps.log({ event: "prefs_lookup_failed", status: prefRes.status });
     return json(502, { error: "prefs_lookup_failed" });
   }
@@ -309,6 +321,9 @@ export async function handleRelayRequest(
     }
   );
   if (!fcmRes.ok) {
+    if (fcmRes.status !== 404) {
+      await deps.unmarkDedupe?.(eventId);
+    }
     deps.log({ event: "fcm_send_failed", status: fcmRes.status, kind });
     return json(fcmRes.status === 404 ? 200 : 502, {
       status: fcmRes.status === 404 ? "stale_token" : "fcm_failed"
@@ -322,6 +337,7 @@ export async function handleRelayRequest(
 interface CloudflareCacheLike {
   match(req: Request): Promise<Response | undefined>;
   put(req: Request, res: Response): Promise<void>;
+  delete(req: Request): Promise<boolean>;
 }
 
 function defaultCache(): CloudflareCacheLike | null {
@@ -361,7 +377,7 @@ async function fetchJwksCached(cache: CloudflareCacheLike | null): Promise<JwkKe
 const getCachedAccessToken = createAccessTokenCache();
 const getCachedMembers = createMembersCache();
 const isolateRateLimit = createIsolateRateLimiter();
-const isolateDedupe = createIsolateDedupe();
+const isolateDedupe = createIsolateDedupeStore();
 
 export default {
   async fetch(request: Request, env: RelayEnv): Promise<Response> {
@@ -383,7 +399,7 @@ export default {
       // Best-effort per-isolate + per-PoP cache (non-atomic across edge PoPs; free-tier safe).
       checkAndMarkDedupe: async (eventId) => {
         const nowSec = Math.floor(Date.now() / 1000);
-        if (isolateDedupe(eventId, nowSec)) return true;
+        if (isolateDedupe.checkAndMark(eventId, nowSec)) return true;
         if (!cache) return false;
         const key = new Request(`https://internal.clingy/dedupe/${encodeURIComponent(eventId)}`);
         const hit = await cache.match(key);
@@ -393,6 +409,13 @@ export default {
           new Response("1", { headers: { "Cache-Control": `public, max-age=${DEDUPE_TTL_SEC}` } })
         );
         return false;
+      },
+      unmarkDedupe: async (eventId) => {
+        isolateDedupe.unmark(eventId);
+        if (cache) {
+          const key = new Request(`https://internal.clingy/dedupe/${encodeURIComponent(eventId)}`);
+          await cache.delete(key);
+        }
       },
       checkRateLimit: async (uid, nowSec) => {
         if (!isolateRateLimit(uid, nowSec)) return false;

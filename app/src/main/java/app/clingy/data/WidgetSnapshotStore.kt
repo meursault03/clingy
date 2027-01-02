@@ -12,6 +12,7 @@ import app.clingy.notifications.NotificationPreferences
 import app.clingy.relationship.CoupleNames
 import app.clingy.relationship.DEFAULT_COUPLE_ZONE
 import app.clingy.relationship.HomeSpace
+import app.clingy.relationship.daysTogether
 import app.clingy.schedule.Agenda
 import app.clingy.schedule.ConflictAction
 import app.clingy.schedule.Draft
@@ -23,11 +24,13 @@ import app.clingy.schedule.Participant
 import app.clingy.schedule.RecurrenceFrequency
 import app.clingy.schedule.RecurrenceRule
 import app.clingy.schedule.SeriesException
+import java.time.Clock
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.UUID
 import kotlinx.coroutines.flow.first
 import org.json.JSONArray
@@ -59,6 +62,9 @@ data class WidgetItem(
     }
 }
 
+const val WIDGET_STALE_THRESHOLD_MS = 5 * 60 * 1000L
+private val WIDGET_TIME_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
+
 data class WidgetSnapshot(
     val authorized: Boolean = false,
     val updatedAtMs: Long = 0L,
@@ -79,6 +85,38 @@ data class WidgetSnapshot(
                 { it.stableKey }
             )
         )
+
+    private fun staleFingerprintPart(nowMs: Long): String {
+        if (updatedAtMs <= 0L) return "none"
+        val isStale = offline || (nowMs - updatedAtMs) > WIDGET_STALE_THRESHOLD_MS
+        if (!isStale) return "fresh"
+        val formatted = Instant.ofEpochMilli(updatedAtMs)
+            .atZone(zoneId)
+            .toLocalTime()
+            .format(WIDGET_TIME_FORMAT)
+        return if (offline) "off:$formatted" else "stale:$formatted"
+    }
+
+    fun todayRenderFingerprint(nowMs: Long): String {
+        if (!authorized) return "unauth"
+        val today = Instant.ofEpochMilli(nowMs).atZone(zoneId).toLocalDate()
+        val stale = staleFingerprintPart(nowMs)
+        val norm = names.normalized()
+        val dayItems = itemsOn(today).joinToString("|") { item ->
+            "${item.stableKey};${item.title};${item.participant.name};${item.date};${item.start};" +
+                "${item.endDate};${item.end};${item.completed};${item.isRecurring};${item.editable}"
+        }
+        return "auth;$today;$zoneId;$stale;${norm.self.orEmpty()};${norm.partner.orEmpty()};$dayItems"
+    }
+
+    fun usRenderFingerprint(nowMs: Long): String {
+        if (!authorized) return "unauth"
+        val fixedClock = Clock.fixed(Instant.ofEpochMilli(nowMs), zoneId)
+        val days = homeSpace().daysTogether(fixedClock)
+        val stale = staleFingerprintPart(nowMs)
+        val norm = names.normalized()
+        return "auth;$days;$zoneId;$stale;${norm.self.orEmpty()};${norm.partner.orEmpty()}"
+    }
 
     fun withItemCompleted(
         entryId: UUID,
@@ -101,6 +139,14 @@ data class WidgetSnapshot(
         return if (changed) copy(items = updated) else this
     }
 }
+
+data class GatewayBootstrapState(
+    val notificationPreferences: NotificationPreferences,
+    val activityReminders: Map<UUID, Int>,
+    val diagnostics: SyncDiagnostics,
+    val seenGestureIds: Set<UUID>,
+    val pendingWrites: List<PendingWrite>
+)
 
 data class PendingPushEvent(
     val eventId: String,
@@ -169,13 +215,18 @@ object WidgetSnapshotStore {
     private val KEY_REMINDER_META = stringPreferencesKey("reminder_meta_json")
     private val KEY_AGENDA_ENTRIES = stringPreferencesKey("agenda_entries_json")
     private val KEY_AGENDA_EXCEPTIONS = stringPreferencesKey("agenda_exceptions_json")
+    private val KEY_TODAY_RENDER_HASH = stringPreferencesKey("widget_today_render_hash")
+    private val KEY_US_RENDER_HASH = stringPreferencesKey("widget_us_render_hash")
+    private val KEY_INCOMING_EVENT_IDS = stringPreferencesKey("incoming_event_ids")
+    private val KEY_LAST_SUMMARY_DATE = stringPreferencesKey("last_summary_date")
 
     private const val MAX_SEEN_EVENTS = 40
     private const val MAX_SEEN_GESTURES = 100
     private const val MAX_PENDING_PUSHES = 20
+    private const val MAX_INCOMING_EVENTS = 30
     private const val MAX_FIRED_REMINDERS = 120
 
-    suspend fun readSnapshot(context: Context): WidgetSnapshot {
+    suspend fun readSnapshot(context: Context, nowMs: Long = System.currentTimeMillis()): WidgetSnapshot {
         val prefs = context.widgetSnapshotDataStore.data.first()
         val authorized = prefs[KEY_AUTHORIZED] ?: false
         if (!authorized) return WidgetSnapshot(authorized = false)
@@ -185,15 +236,38 @@ object WidgetSnapshotStore {
             self = prefs[KEY_SELF_NAME],
             partner = prefs[KEY_PARTNER_NAME]
         ).normalized()
+        val updatedAtMs = prefs[KEY_UPDATED_AT] ?: 0L
+        val items = resolveItemsForNow(prefs, zone, updatedAtMs, nowMs)
         return WidgetSnapshot(
             authorized = true,
-            updatedAtMs = prefs[KEY_UPDATED_AT] ?: 0L,
+            updatedAtMs = updatedAtMs,
             offline = prefs[KEY_OFFLINE] ?: false,
             sinceDate = since,
             zoneId = zone,
             names = names,
-            items = decodeItems(prefs[KEY_ITEMS_JSON])
+            items = items
         )
+    }
+
+    private fun resolveItemsForNow(
+        prefs: Preferences,
+        zone: ZoneId,
+        updatedAtMs: Long,
+        nowMs: Long
+    ): List<WidgetItem> {
+        val rawEntries = prefs[KEY_AGENDA_ENTRIES]
+        if (updatedAtMs > 0L && rawEntries != null) {
+            val snapshotDay = Instant.ofEpochMilli(updatedAtMs).atZone(zone).toLocalDate()
+            val nowDay = Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate()
+            if (nowDay.isBefore(snapshotDay.minusDays(1)) || nowDay.isAfter(snapshotDay.plusDays(7))) {
+                val agenda = Agenda(
+                    entries = decodeEntries(rawEntries),
+                    exceptions = decodeExceptions(prefs[KEY_AGENDA_EXCEPTIONS])
+                )
+                return agenda.occurrencesIn(nowDay.minusDays(1), nowDay.plusDays(7)).map { it.toWidgetItem() }
+            }
+        }
+        return decodeItems(prefs[KEY_ITEMS_JSON])
     }
 
     suspend fun writeAuthorizedSnapshot(
@@ -204,19 +278,24 @@ object WidgetSnapshotStore {
         offline: Boolean
     ) {
         val today = Instant.ofEpochMilli(updatedAtMs).atZone(home.zoneId).toLocalDate()
-        val items = agenda.occurrencesIn(today.minusDays(1), today.plusDays(7)).map { it.toWidgetItem() }
+        val itemsJson = encodeItems(agenda.occurrencesIn(today.minusDays(1), today.plusDays(7)).map { it.toWidgetItem() })
+        val entriesJson = encodeEntries(agenda.activeEntries)
+        val exceptionsJson = encodeExceptions(agenda.exceptions)
+        val normalized = home.names.normalized()
         context.widgetSnapshotDataStore.edit { prefs ->
             prefs[KEY_AUTHORIZED] = true
-            prefs[KEY_UPDATED_AT] = updatedAtMs
+            val existingUpdatedAt = prefs[KEY_UPDATED_AT] ?: 0L
+            if (!offline || existingUpdatedAt <= 0L) {
+                prefs[KEY_UPDATED_AT] = updatedAtMs
+            }
             prefs[KEY_OFFLINE] = offline
             if (home.sinceDate != null) prefs[KEY_SINCE_DATE] = home.sinceDate.toString() else prefs.remove(KEY_SINCE_DATE)
             prefs[KEY_ZONE_ID] = home.zoneId.id
-            val normalized = home.names.normalized()
             if (normalized.self != null) prefs[KEY_SELF_NAME] = normalized.self else prefs.remove(KEY_SELF_NAME)
             if (normalized.partner != null) prefs[KEY_PARTNER_NAME] = normalized.partner else prefs.remove(KEY_PARTNER_NAME)
-            prefs[KEY_ITEMS_JSON] = encodeItems(items)
-            prefs[KEY_AGENDA_ENTRIES] = encodeEntries(agenda.activeEntries)
-            prefs[KEY_AGENDA_EXCEPTIONS] = encodeExceptions(agenda.exceptions)
+            if (prefs[KEY_ITEMS_JSON] != itemsJson) prefs[KEY_ITEMS_JSON] = itemsJson
+            if (prefs[KEY_AGENDA_ENTRIES] != entriesJson) prefs[KEY_AGENDA_ENTRIES] = entriesJson
+            if (prefs[KEY_AGENDA_EXCEPTIONS] != exceptionsJson) prefs[KEY_AGENDA_EXCEPTIONS] = exceptionsJson
         }
     }
 
@@ -235,25 +314,128 @@ object WidgetSnapshotStore {
         originalDate: LocalDate?,
         isRecurring: Boolean,
         targetCompleted: Boolean
-    ): WidgetSnapshot? {
-        val current = readSnapshot(context)
-        if (!current.authorized) return null
-        val updated = current.withItemCompleted(entryId, originalDate, isRecurring, targetCompleted)
-        if (updated === current) return null
+    ): Boolean? {
+        var previousCompleted: Boolean? = null
         context.widgetSnapshotDataStore.edit { prefs ->
-            prefs[KEY_ITEMS_JSON] = encodeItems(updated.items)
+            if (prefs[KEY_AUTHORIZED] != true) return@edit
+            val items = decodeItems(prefs[KEY_ITEMS_JSON])
+            var changed = false
+            val updated = items.map { item ->
+                val matches = item.id == entryId &&
+                    item.editable &&
+                    (!isRecurring || item.originalDate == originalDate)
+                if (matches && item.completed != targetCompleted) {
+                    if (previousCompleted == null) previousCompleted = item.completed
+                    changed = true
+                    item.copy(completed = targetCompleted)
+                } else {
+                    item
+                }
+            }
+            if (changed) {
+                prefs[KEY_ITEMS_JSON] = encodeItems(updated)
+            }
         }
-        return current
+        return previousCompleted
     }
 
-    suspend fun restoreItems(context: Context, items: List<WidgetItem>) {
+    suspend fun revertOptimisticToggle(
+        context: Context,
+        entryId: UUID,
+        originalDate: LocalDate?,
+        isRecurring: Boolean,
+        previousCompleted: Boolean
+    ) {
         context.widgetSnapshotDataStore.edit { prefs ->
-            if (prefs[KEY_AUTHORIZED] == true) {
-                prefs[KEY_ITEMS_JSON] = encodeItems(items)
+            if (prefs[KEY_AUTHORIZED] != true) return@edit
+            val items = decodeItems(prefs[KEY_ITEMS_JSON])
+            var changed = false
+            val updated = items.map { item ->
+                val matches = item.id == entryId &&
+                    item.editable &&
+                    (!isRecurring || item.originalDate == originalDate)
+                if (matches && item.completed != previousCompleted) {
+                    changed = true
+                    item.copy(completed = previousCompleted)
+                } else {
+                    item
+                }
+            }
+            if (changed) {
+                prefs[KEY_ITEMS_JSON] = encodeItems(updated)
             }
         }
     }
 
+    suspend fun applyCommittedEntry(
+        context: Context,
+        entry: Entry,
+        updatedAtMs: Long,
+        offline: Boolean
+    ) {
+        context.widgetSnapshotDataStore.edit { prefs ->
+            if (prefs[KEY_AUTHORIZED] != true) return@edit
+            val zone = prefs[KEY_ZONE_ID]?.let { runCatching { ZoneId.of(it) }.getOrNull() } ?: DEFAULT_COUPLE_ZONE
+            val entries = decodeEntries(prefs[KEY_AGENDA_ENTRIES])
+                .filterNot { it.id == entry.id } + entry
+            val exceptions = decodeExceptions(prefs[KEY_AGENDA_EXCEPTIONS])
+            val agenda = Agenda(entries, exceptions)
+            val today = Instant.ofEpochMilli(updatedAtMs).atZone(zone).toLocalDate()
+            val itemsJson = encodeItems(agenda.occurrencesIn(today.minusDays(1), today.plusDays(7)).map { it.toWidgetItem() })
+            val entriesJson = encodeEntries(agenda.activeEntries)
+            if (prefs[KEY_ITEMS_JSON] != itemsJson) prefs[KEY_ITEMS_JSON] = itemsJson
+            if (prefs[KEY_AGENDA_ENTRIES] != entriesJson) prefs[KEY_AGENDA_ENTRIES] = entriesJson
+            prefs[KEY_OFFLINE] = offline
+            val existingUpdatedAt = prefs[KEY_UPDATED_AT] ?: 0L
+            if (!offline || existingUpdatedAt <= 0L) {
+                prefs[KEY_UPDATED_AT] = updatedAtMs
+            }
+        }
+    }
+
+    suspend fun applyCommittedException(
+        context: Context,
+        exception: SeriesException,
+        updatedAtMs: Long,
+        offline: Boolean
+    ) {
+        context.widgetSnapshotDataStore.edit { prefs ->
+            if (prefs[KEY_AUTHORIZED] != true) return@edit
+            val zone = prefs[KEY_ZONE_ID]?.let { runCatching { ZoneId.of(it) }.getOrNull() } ?: DEFAULT_COUPLE_ZONE
+            val entries = decodeEntries(prefs[KEY_AGENDA_ENTRIES])
+            val exceptions = decodeExceptions(prefs[KEY_AGENDA_EXCEPTIONS])
+                .filterNot { it.seriesId == exception.seriesId && it.originalDate == exception.originalDate } + exception
+            val agenda = Agenda(entries, exceptions)
+            val today = Instant.ofEpochMilli(updatedAtMs).atZone(zone).toLocalDate()
+            val itemsJson = encodeItems(agenda.occurrencesIn(today.minusDays(1), today.plusDays(7)).map { it.toWidgetItem() })
+            val exceptionsJson = encodeExceptions(agenda.exceptions)
+            if (prefs[KEY_ITEMS_JSON] != itemsJson) prefs[KEY_ITEMS_JSON] = itemsJson
+            if (prefs[KEY_AGENDA_EXCEPTIONS] != exceptionsJson) prefs[KEY_AGENDA_EXCEPTIONS] = exceptionsJson
+            prefs[KEY_OFFLINE] = offline
+            val existingUpdatedAt = prefs[KEY_UPDATED_AT] ?: 0L
+            if (!offline || existingUpdatedAt <= 0L) {
+                prefs[KEY_UPDATED_AT] = updatedAtMs
+            }
+        }
+    }
+
+    suspend fun readRenderFingerprints(context: Context): Pair<String?, String?> {
+        val prefs = context.widgetSnapshotDataStore.data.first()
+        return prefs[KEY_TODAY_RENDER_HASH] to prefs[KEY_US_RENDER_HASH]
+    }
+
+    suspend fun writeRenderFingerprints(
+        context: Context,
+        todayHash: String?,
+        usHash: String?,
+        renderedAtMs: Long
+    ) {
+        context.widgetSnapshotDataStore.edit { prefs ->
+            if (todayHash != null) prefs[KEY_TODAY_RENDER_HASH] = todayHash
+            if (usHash != null) prefs[KEY_US_RENDER_HASH] = usHash
+            prefs[KEY_LAST_WIDGET_RENDER] = renderedAtMs
+        }
+    }
 
     suspend fun clearSession(context: Context) {
         context.widgetSnapshotDataStore.edit { prefs ->
@@ -266,6 +448,7 @@ object WidgetSnapshotStore {
             prefs.remove(KEY_PARTNER_NAME)
             prefs.remove(KEY_ITEMS_JSON)
             prefs.remove(KEY_PENDING_PUSHES)
+            prefs.remove(KEY_INCOMING_EVENT_IDS)
             prefs.remove(KEY_SEEN_EVENT_IDS)
             prefs.remove(KEY_SEEN_GESTURE_IDS)
             prefs.remove(KEY_PENDING_CONFLICT_ACTIONS)
@@ -276,8 +459,34 @@ object WidgetSnapshotStore {
             prefs.remove(KEY_REMINDER_META)
             prefs.remove(KEY_AGENDA_ENTRIES)
             prefs.remove(KEY_AGENDA_EXCEPTIONS)
+            prefs.remove(KEY_TODAY_RENDER_HASH)
+            prefs.remove(KEY_US_RENDER_HASH)
+            prefs.remove(KEY_LAST_SUMMARY_DATE)
             prefs[KEY_FCM_REGISTERED] = false
         }
+    }
+
+    suspend fun readBootstrapState(context: Context, workerConfigured: Boolean): GatewayBootstrapState {
+        val prefs = context.widgetSnapshotDataStore.data.first()
+        val diag = SyncDiagnostics(
+            lastSyncedAt = prefs[KEY_UPDATED_AT]?.takeIf { it > 0L }?.let(Instant::ofEpochMilli),
+            lastCommitSentAt = prefs[KEY_LAST_COMMIT_SENT]?.takeIf { it > 0L }?.let(Instant::ofEpochMilli),
+            lastPushReceivedAt = prefs[KEY_LAST_PUSH_RECEIVED]?.takeIf { it > 0L }?.let(Instant::ofEpochMilli),
+            lastWidgetRenderedAt = prefs[KEY_LAST_WIDGET_RENDER]?.takeIf { it > 0L }?.let(Instant::ofEpochMilli),
+            fcmRegistered = prefs[KEY_FCM_REGISTERED] ?: false,
+            workerConfigured = workerConfigured
+        )
+        val seenIds = decodeStringList(prefs[KEY_SEEN_GESTURE_IDS])
+            .mapNotNull { runCatching { UUID.fromString(it) }.getOrNull() }
+            .toSet()
+        val pendingWrites = parsePendingWrites(prefs[KEY_PENDING_CONFLICT_ACTIONS])
+        return GatewayBootstrapState(
+            notificationPreferences = parseNotificationPrefs(prefs[KEY_NOTIF_PREFS]),
+            activityReminders = parseActivityReminders(prefs[KEY_ACTIVITY_REMINDERS]),
+            diagnostics = diag,
+            seenGestureIds = seenIds,
+            pendingWrites = pendingWrites
+        )
     }
 
     suspend fun readDiagnostics(context: Context, workerConfigured: Boolean): SyncDiagnostics {
@@ -324,8 +533,11 @@ object WidgetSnapshotStore {
         context.widgetSnapshotDataStore.edit { it[KEY_NOTIF_PREFS] = obj.toString() }
     }
 
-    suspend fun readNotificationPrefs(context: Context): NotificationPreferences {
-        val raw = context.widgetSnapshotDataStore.data.first()[KEY_NOTIF_PREFS] ?: return NotificationPreferences()
+    suspend fun readNotificationPrefs(context: Context): NotificationPreferences =
+        parseNotificationPrefs(context.widgetSnapshotDataStore.data.first()[KEY_NOTIF_PREFS])
+
+    private fun parseNotificationPrefs(raw: String?): NotificationPreferences {
+        if (raw.isNullOrBlank()) return NotificationPreferences()
         return runCatching {
             val obj = JSONObject(raw)
             val time = obj.optString("dailySummaryTime").takeIf { it.isNotBlank() }
@@ -351,8 +563,11 @@ object WidgetSnapshotStore {
         context.widgetSnapshotDataStore.edit { it[KEY_ACTIVITY_REMINDERS] = obj.toString() }
     }
 
-    suspend fun readActivityReminders(context: Context): Map<UUID, Int> {
-        val raw = context.widgetSnapshotDataStore.data.first()[KEY_ACTIVITY_REMINDERS] ?: return emptyMap()
+    suspend fun readActivityReminders(context: Context): Map<UUID, Int> =
+        parseActivityReminders(context.widgetSnapshotDataStore.data.first()[KEY_ACTIVITY_REMINDERS])
+
+    private fun parseActivityReminders(raw: String?): Map<UUID, Int> {
+        if (raw.isNullOrBlank()) return emptyMap()
         return runCatching {
             val obj = JSONObject(raw)
             buildMap {
@@ -373,12 +588,29 @@ object WidgetSnapshotStore {
         return ReminderSnapshotData(
             authorized = prefs[KEY_AUTHORIZED] ?: false,
             zoneId = zone,
-            prefs = readNotificationPrefs(context),
-            activityReminders = readActivityReminders(context),
+            prefs = parseNotificationPrefs(prefs[KEY_NOTIF_PREFS]),
+            activityReminders = parseActivityReminders(prefs[KEY_ACTIVITY_REMINDERS]),
             scheduledKeys = decodeStringList(prefs[KEY_SCHEDULED_REMINDERS]).toSet(),
             firedKeys = decodeStringList(prefs[KEY_FIRED_REMINDERS]).toSet(),
             metadataByKey = decodeReminderMeta(prefs[KEY_REMINDER_META])
         )
+    }
+
+    suspend fun readLastSummaryDate(context: Context): LocalDate? =
+        context.widgetSnapshotDataStore.data.first()[KEY_LAST_SUMMARY_DATE]
+            ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+
+    suspend fun markAndCheckDailySummaryFired(context: Context, date: LocalDate): Boolean {
+        val raw = date.toString()
+        var alreadyFired = false
+        context.widgetSnapshotDataStore.edit { prefs ->
+            if (prefs[KEY_LAST_SUMMARY_DATE] == raw) {
+                alreadyFired = true
+            } else {
+                prefs[KEY_LAST_SUMMARY_DATE] = raw
+            }
+        }
+        return alreadyFired
     }
 
     suspend fun writeScheduledReminders(
@@ -427,11 +659,43 @@ object WidgetSnapshotStore {
         }
     }
 
-    suspend fun pendingWrites(context: Context): List<PendingWrite> {
-        val raw = context.widgetSnapshotDataStore.data.first()[KEY_PENDING_CONFLICT_ACTIONS] ?: return emptyList()
-        val items = JSONArray(raw)
-        return (0 until items.length()).mapNotNull { index ->
-            runCatching { decodeWrite(items.getJSONObject(index)) }.getOrNull()
+    suspend fun pendingWrites(context: Context): List<PendingWrite> =
+        parsePendingWrites(context.widgetSnapshotDataStore.data.first()[KEY_PENDING_CONFLICT_ACTIONS])
+
+    private fun parsePendingWrites(raw: String?): List<PendingWrite> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val items = JSONArray(raw)
+            (0 until items.length()).mapNotNull { index ->
+                runCatching { decodeWrite(items.getJSONObject(index)) }.getOrNull()
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun enqueueIncomingEventId(context: Context, eventId: String) {
+        if (eventId.isBlank()) return
+        context.widgetSnapshotDataStore.edit { prefs ->
+            val current = decodeStringList(prefs[KEY_INCOMING_EVENT_IDS]).toMutableList()
+            if (eventId !in current) {
+                current += eventId
+            }
+            val trimmed = if (current.size > MAX_INCOMING_EVENTS) current.takeLast(MAX_INCOMING_EVENTS) else current
+            prefs[KEY_INCOMING_EVENT_IDS] = JSONArray(trimmed).toString()
+        }
+    }
+
+    suspend fun peekIncomingEventIds(context: Context): List<String> =
+        decodeStringList(context.widgetSnapshotDataStore.data.first()[KEY_INCOMING_EVENT_IDS])
+
+    suspend fun removeIncomingEventIds(context: Context, ids: Collection<String>) {
+        if (ids.isEmpty()) return
+        val drop = ids.toSet()
+        context.widgetSnapshotDataStore.edit { prefs ->
+            val current = decodeStringList(prefs[KEY_INCOMING_EVENT_IDS])
+            val remaining = current.filterNot { it in drop }
+            if (remaining.size != current.size) {
+                prefs[KEY_INCOMING_EVENT_IDS] = JSONArray(remaining).toString()
+            }
         }
     }
 

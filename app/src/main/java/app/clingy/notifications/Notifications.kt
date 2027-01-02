@@ -95,17 +95,22 @@ fun planUpcomingReminders(
 fun nextDailySummaryTrigger(
     prefs: NotificationPreferences,
     zoneId: ZoneId,
-    now: Instant
+    now: Instant,
+    lastFiredDate: LocalDate? = null
 ): Instant? {
     if (!prefs.dailySummaryEnabled) return null
     val zonedNow = now.atZone(zoneId)
-    val todayCandidate = zonedNow.toLocalDate().atTime(prefs.dailySummaryTime).atZone(zoneId).toInstant()
-    return if (todayCandidate.isAfter(now)) {
+    val today = zonedNow.toLocalDate()
+    val todayCandidate = today.atTime(prefs.dailySummaryTime).atZone(zoneId).toInstant()
+    return if (lastFiredDate != today && todayCandidate.isAfter(now)) {
         todayCandidate
     } else {
-        zonedNow.toLocalDate().plusDays(1).atTime(prefs.dailySummaryTime).atZone(zoneId).toInstant()
+        today.plusDays(1).atTime(prefs.dailySummaryTime).atZone(zoneId).toInstant()
     }
 }
+
+fun nextMidnightRolloverTrigger(zoneId: ZoneId, now: Instant): Instant =
+    now.atZone(zoneId).toLocalDate().plusDays(1).atStartOfDay(zoneId).toInstant().plusSeconds(5)
 
 fun diffScheduledKeys(
     existingKeys: Set<String>,

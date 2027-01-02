@@ -46,8 +46,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        pendingTab = intent?.getStringExtra(EXTRA_OPEN_TAB)
-        pendingNewActivity = intent?.getBooleanExtra(EXTRA_OPEN_NEW_ACTIVITY, false) == true
+        if (savedInstanceState == null) {
+            pendingTab = intent?.getStringExtra(EXTRA_OPEN_TAB)
+            pendingNewActivity = intent?.getBooleanExtra(EXTRA_OPEN_NEW_ACTIVITY, false) == true
+        }
         enableEdgeToEdge()
         setContent {
             DeviceTheme { theme, selectTheme ->
@@ -62,11 +64,13 @@ class MainActivity : ComponentActivity() {
                         val tab = pendingTab ?: return@LaunchedEffect
                         model.openTabFromExternal(tab)
                         pendingTab = null
+                        intent?.removeExtra(EXTRA_OPEN_TAB)
                     }
                     LaunchedEffect(pendingNewActivity, screen.access) {
                         if (pendingNewActivity && screen.access is SpaceAccess.Authorized) {
                             model.openNewActivityFromExternal()
                             pendingNewActivity = false
+                            intent?.removeExtra(EXTRA_OPEN_NEW_ACTIVITY)
                         }
                     }
                     AgendaContent(model, clock, theme, selectTheme)
@@ -168,7 +172,8 @@ private fun AgendaContent(model: AgendaModel, clock: Clock, theme: ThemeChoice, 
                     onOpenSettings = { focusNotifs -> model.openSettings(true, focusNotifs) },
                     onUndoDelete = model::undoLastDelete,
                     onSendGesture = { kind, ref -> model.sendGesture(kind, ref) },
-                    onAcknowledgeReaction = model::acknowledgeReaction
+                    onAcknowledgeReaction = model::acknowledgeReaction,
+                    onAcknowledgeReactions = model::acknowledgeReactions
                 )
             }
             screen.conflict?.let { conflict ->

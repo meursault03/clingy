@@ -23,6 +23,7 @@ import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 enum class AppTab { TODAY, CALENDAR, US }
@@ -177,143 +178,149 @@ class AgendaModel(
     init {
         viewModelScope.launch {
             gateway.snapshots.collect { snap ->
-                val current = state.value
-                val authorized = snap.access is SpaceAccess.Authorized
-                val nextGestures = if (authorized) current.gestures else emptyList()
-                val nextSeen = if (authorized) current.seenGestureIds else emptySet()
-                state.value = current.copy(
-                    access = snap.access,
-                    agenda = if (authorized) snap.agenda else Agenda(),
-                    loading = snap.loading,
-                    offline = snap.offline,
-                    pendingSync = snap.pendingSync,
-                    loadError = snap.loadError,
-                    emptyCacheOffline = snap.emptyCacheOffline,
-                    editor = if (authorized) current.editor else null,
-                    conflict = if (authorized) current.conflict else null,
-                    saveError = if (authorized) current.saveError else false,
-                    homeSaveError = if (authorized) current.homeSaveError else false,
-                    settingsOpen = if (authorized) current.settingsOpen else false,
-                    gestures = nextGestures,
-                    seenGestureIds = nextSeen,
-                    companionState = if (authorized) {
-                        current.companionState
-                    } else {
-                        CompanionState()
-                    },
-                    lastSentGesture = if (authorized) current.lastSentGesture else null
-                )
+                state.update { current ->
+                    val authorized = snap.access is SpaceAccess.Authorized
+                    val nextGestures = if (authorized) current.gestures else emptyList()
+                    val nextSeen = if (authorized) current.seenGestureIds else emptySet()
+                    current.copy(
+                        access = snap.access,
+                        agenda = if (authorized) snap.agenda else Agenda(),
+                        loading = snap.loading,
+                        offline = snap.offline,
+                        pendingSync = snap.pendingSync,
+                        loadError = snap.loadError,
+                        emptyCacheOffline = snap.emptyCacheOffline,
+                        editor = if (authorized) current.editor else null,
+                        conflict = if (authorized) current.conflict else null,
+                        saveError = if (authorized) current.saveError else false,
+                        homeSaveError = if (authorized) current.homeSaveError else false,
+                        settingsOpen = if (authorized) current.settingsOpen else false,
+                        gestures = nextGestures,
+                        seenGestureIds = nextSeen,
+                        companionState = if (authorized) current.companionState else CompanionState(),
+                        lastSentGesture = if (authorized) current.lastSentGesture else null
+                    )
+                }
             }
         }
         viewModelScope.launch {
             gateway.home.collect { home ->
-                val current = state.value
-                val zoneToday = currentToday(home.zoneId)
-                val dateChanged = current.today != zoneToday
-                state.value = current.copy(
-                    home = home,
-                    today = zoneToday,
-                    date = if (dateChanged && current.date == current.today) zoneToday else current.date,
-                    calendarDate = if (dateChanged && current.calendarDate == current.today) zoneToday else current.calendarDate,
-                    calendarMonth = if (dateChanged && current.calendarMonth == YearMonth.from(current.today)) {
-                        YearMonth.from(zoneToday)
-                    } else {
-                        current.calendarMonth
-                    },
-                    companionState = resolveCompanionState(
-                        events = current.gestures,
-                        seenIds = current.seenGestureIds,
-                        now = clock.instant(),
-                        zoneId = home.zoneId
+                state.update { current ->
+                    val zoneToday = currentToday(home.zoneId)
+                    val dateChanged = current.today != zoneToday
+                    current.copy(
+                        home = home,
+                        today = zoneToday,
+                        date = if (dateChanged && current.date == current.today) zoneToday else current.date,
+                        calendarDate = if (dateChanged && current.calendarDate == current.today) zoneToday else current.calendarDate,
+                        calendarMonth = if (dateChanged && current.calendarMonth == YearMonth.from(current.today)) {
+                            YearMonth.from(zoneToday)
+                        } else {
+                            current.calendarMonth
+                        },
+                        companionState = resolveCompanionState(
+                            events = current.gestures,
+                            seenIds = current.seenGestureIds,
+                            now = clock.instant(),
+                            zoneId = home.zoneId
+                        )
                     )
-                )
+                }
             }
         }
         viewModelScope.launch {
             gateway.gestures.collect { gestures ->
-                val current = state.value
-                state.value = current.copy(
-                    gestures = gestures,
-                    companionState = resolveCompanionState(
-                        events = gestures,
-                        seenIds = current.seenGestureIds,
-                        now = clock.instant(),
-                        zoneId = current.home.zoneId
+                state.update { current ->
+                    current.copy(
+                        gestures = gestures,
+                        companionState = resolveCompanionState(
+                            events = gestures,
+                            seenIds = current.seenGestureIds,
+                            now = clock.instant(),
+                            zoneId = current.home.zoneId
+                        )
                     )
-                )
+                }
             }
         }
         viewModelScope.launch {
             gateway.seenGestureIds.collect { seenIds ->
-                val current = state.value
-                state.value = current.copy(
-                    seenGestureIds = seenIds,
-                    companionState = resolveCompanionState(
-                        events = current.gestures,
-                        seenIds = seenIds,
-                        now = clock.instant(),
-                        zoneId = current.home.zoneId
+                state.update { current ->
+                    current.copy(
+                        seenGestureIds = seenIds,
+                        companionState = resolveCompanionState(
+                            events = current.gestures,
+                            seenIds = seenIds,
+                            now = clock.instant(),
+                            zoneId = current.home.zoneId
+                        )
                     )
-                )
+                }
             }
         }
         viewModelScope.launch {
             gateway.diagnostics.collect { diag ->
-                state.value = state.value.copy(diagnostics = diag)
+                state.update { it.copy(diagnostics = diag) }
             }
         }
         viewModelScope.launch {
             gateway.notificationPreferences.collect { prefs ->
-                state.value = state.value.copy(notificationPreferences = prefs)
+                state.update { it.copy(notificationPreferences = prefs) }
             }
         }
         viewModelScope.launch {
             gateway.activityReminders.collect { reminders ->
-                state.value = state.value.copy(activityReminders = reminders)
+                state.update { it.copy(activityReminders = reminders) }
             }
         }
         viewModelScope.launch {
             gateway.lateConflicts.collect { conflict ->
-                val current = state.first { it.conflict == null && !it.saving && it.editor == null }
-                val restoredEditor = when (val action = conflict.action) {
-                    is ConflictAction.SaveDraft -> Editor(
-                        action.base, action.target?.resolve(current.agenda, action.base), action.draft,
-                        current.activityReminders[action.base.id]
+                state.first { it.conflict == null && !it.saving && it.editor == null }
+                state.update { current ->
+                    val restoredEditor = when (val action = conflict.action) {
+                        is ConflictAction.SaveDraft -> Editor(
+                            action.base, action.target?.resolve(current.agenda, action.base), action.draft,
+                            current.activityReminders[action.base.id]
+                        )
+                        else -> current.editor
+                    }
+                    current.copy(
+                        editor = restoredEditor,
+                        conflict = conflict,
+                        saveError = false,
+                        saving = false
                     )
-                    else -> current.editor
                 }
-                state.value = current.copy(
-                    editor = restoredEditor,
-                    conflict = conflict,
-                    saveError = false,
-                    saving = false
-                )
             }
         }
     }
 
     fun refreshDay() {
-        val current = state.value
-        val now = currentToday(current.home.zoneId)
-        val dateChanged = current.today != now
-        val nextCompanion = resolveCompanionState(
-            events = current.gestures,
-            seenIds = current.seenGestureIds,
-            now = clock.instant(),
-            zoneId = current.home.zoneId
-        )
-        if (!dateChanged && nextCompanion == current.companionState) return
-        state.value = current.copy(
-            today = now,
-            date = if (dateChanged && current.date == current.today) now else current.date,
-            calendarDate = if (dateChanged && current.calendarDate == current.today) now else current.calendarDate,
-            calendarMonth = if (dateChanged && current.calendarMonth == YearMonth.from(current.today)) {
-                YearMonth.from(now)
+        state.update { current ->
+            val now = currentToday(current.home.zoneId)
+            val dateChanged = current.today != now
+            val nextCompanion = resolveCompanionState(
+                events = current.gestures,
+                seenIds = current.seenGestureIds,
+                now = clock.instant(),
+                zoneId = current.home.zoneId
+            )
+            if (!dateChanged && nextCompanion == current.companionState) {
+                current
             } else {
-                current.calendarMonth
-            },
-            companionState = nextCompanion
-        )
+                current.copy(
+                    today = now,
+                    date = if (dateChanged && current.date == current.today) now else current.date,
+                    calendarDate = if (dateChanged && current.calendarDate == current.today) now else current.calendarDate,
+                    calendarMonth = if (dateChanged && current.calendarMonth == YearMonth.from(current.today)) {
+                        YearMonth.from(now)
+                    } else {
+                        current.calendarMonth
+                    },
+                    companionState = nextCompanion
+                )
+            }
+        }
     }
 
     fun sendGesture(
@@ -334,7 +341,7 @@ class AgendaModel(
         viewModelScope.launch {
             if (gateway.sendGesture(kind, occurrenceRef, id)) {
                 gateway.markGesturesSeen(listOf(id))
-                state.value = state.value.copy(lastSentGesture = event)
+                state.update { it.copy(lastSentGesture = event) }
             }
         }
     }
@@ -342,6 +349,13 @@ class AgendaModel(
     fun acknowledgeReaction(gestureId: UUID) {
         viewModelScope.launch {
             gateway.markGesturesSeen(listOf(gestureId))
+        }
+    }
+
+    fun acknowledgeReactions(ids: Collection<UUID>) {
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            gateway.markGesturesSeen(ids)
         }
     }
 

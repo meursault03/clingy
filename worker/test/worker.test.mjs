@@ -368,4 +368,54 @@ describe("Worker security hardening", () => {
     assert.equal(dedupe("evt-1", 399), true);
     assert.equal(dedupe("evt-1", 400), false);
   });
+
+  it("unmarks dedupe on retryable 502 failures so client retry succeeds", async () => {
+    const seen = new Set();
+    let fcmAttempts = 0;
+    const { deps, sentPayloads } = createDeps({
+      checkAndMarkDedupe: async (eventId) => {
+        if (seen.has(eventId)) return true;
+        seen.add(eventId);
+        return false;
+      },
+      unmarkDedupe: async (eventId) => {
+        seen.delete(eventId);
+      },
+      fetchFn: async (url, init) => {
+        const target = String(url);
+        if (target.endsWith("/shared/access")) {
+          return Response.json({
+            fields: { members: { arrayValue: { values: [{ stringValue: "uid-a" }, { stringValue: "uid-b" }] } } }
+          });
+        }
+        if (target.includes("/preferences/uid-b")) {
+          return Response.json({
+            fields: { fcmToken: { stringValue: "tok-b-synthetic" } }
+          });
+        }
+        if (target.endsWith("/messages:send")) {
+          fcmAttempts += 1;
+          if (fcmAttempts === 1) return new Response("unavailable", { status: 503 });
+          sentPayloads.push(JSON.parse(init.body));
+          return Response.json({ name: "projects/clingy-test/messages/1" });
+        }
+        return new Response("not found", { status: 404 });
+      }
+    });
+    const makeReq = () =>
+      new Request("https://relay.example/notify", {
+        method: "POST",
+        headers: { Authorization: "Bearer valid-a", "Content-Type": "application/json" },
+        body: JSON.stringify({ eventId: "evt-retry-502", kind: "agenda" })
+      });
+
+    const first = await handleRelayRequest(makeReq(), ENV, deps);
+    assert.equal(first.status, 502);
+    assert.equal(sentPayloads.length, 0);
+
+    const second = await handleRelayRequest(makeReq(), ENV, deps);
+    assert.equal(second.status, 200);
+    assert.deepEqual(await second.json(), { status: "sent" });
+    assert.equal(sentPayloads.length, 1);
+  });
 });

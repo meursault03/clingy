@@ -53,6 +53,7 @@ import app.clingy.schedule.AgendaFilter
 import app.clingy.schedule.CalendarDayCell
 import app.clingy.schedule.Draft
 import app.clingy.schedule.Occurrence
+import app.clingy.schedule.anytimeOccurrences
 import app.clingy.schedule.buildMonthGrid
 import java.time.DayOfWeek
 import java.time.LocalDate
@@ -85,7 +86,15 @@ fun CalendarScreen(
     val grid = remember(month, screen.agenda, screen.filter, firstDayOfWeek) {
         buildMonthGrid(month, screen.agenda, screen.filter, firstDayOfWeek)
     }
-    val calendarState = remember(screen) { screen.calendarState }
+    val calendarState = remember(
+        screen.agenda,
+        screen.calendarDate,
+        screen.filter,
+        screen.loadError,
+        screen.emptyCacheOffline,
+        screen.loading
+    ) { screen.calendarState }
+    val cheeredByOccurrence = remember(screen.gestures) { screen.cheeredOccurrences }
     val monthTitle = remember(month, locale) {
         month.format(DateTimeFormatter.ofPattern("MMMM yyyy", locale))
             .replaceFirstChar { if (it.isLowerCase()) it.titlecase(locale) else it.toString() }
@@ -234,7 +243,7 @@ fun CalendarScreen(
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Bold
                 )
-                if (screen.agenda.anytime.isNotEmpty()) {
+                if (screen.agenda.anytimeOccurrences(screen.filter).isNotEmpty()) {
                     TextButton(onClick = onOpenAnytime) {
                         Text(stringResource(R.string.anytime), fontWeight = FontWeight.Bold)
                     }
@@ -269,7 +278,7 @@ fun CalendarScreen(
                 }
             }
             is CalendarState.Content -> items(calendarState.occurrences, key = { it.stableKey }) { occ ->
-                val cheers = screen.cheeredOccurrences[occ.stableKey].orEmpty()
+                val cheers = cheeredByOccurrence[occ.stableKey].orEmpty()
                 ActivityRow(
                     occurrence = occ,
                     displayedDay = selectedDate,

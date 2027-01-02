@@ -9,6 +9,23 @@ enum class GestureKind { HUG, POKE, SURPRISE, CHEER, GOODNIGHT }
 
 enum class GestureActor { SELF, PARTNER }
 
+enum class InteractionDestination { US, TODAY }
+
+fun GestureKind?.destination(): InteractionDestination = when (this) {
+    GestureKind.CHEER -> InteractionDestination.TODAY
+    else -> InteractionDestination.US
+}
+
+fun unreadPartnerGestureCount(events: List<GestureEvent>, seenIds: Set<UUID>): Int {
+    val unread = HashSet<UUID>()
+    for (event in events) {
+        if (event.from == GestureActor.PARTNER && event.isValid() && event.id !in seenIds) {
+            unread.add(event.id)
+        }
+    }
+    return unread.size
+}
+
 data class GestureEvent(
     val id: UUID,
     val from: GestureActor,

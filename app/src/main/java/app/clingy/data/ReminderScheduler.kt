@@ -6,12 +6,14 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import app.clingy.R
 import app.clingy.notifications.NotificationPreferences
 import app.clingy.notifications.ScheduledReminder
 import app.clingy.notifications.diffScheduledKeys
 import app.clingy.notifications.nextDailySummaryTrigger
+import app.clingy.notifications.nextMidnightRolloverTrigger
 import app.clingy.notifications.planUpcomingReminders
 import app.clingy.schedule.Agenda
 import java.time.Clock
@@ -26,8 +28,10 @@ object ReminderScheduler {
     const val EXTRA_REMINDER_TYPE = "reminder_type"
     const val TYPE_ACTIVITY = "activity"
     const val TYPE_SUMMARY = "summary"
+    const val TYPE_MIDNIGHT_ROLLOVER = "midnight_rollover"
 
     private const val SUMMARY_REQUEST_CODE = 900_001
+    private const val MIDNIGHT_REQUEST_CODE = 900_003
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -90,7 +94,8 @@ object ReminderScheduler {
             )
         }
 
-        val summaryTrigger = nextDailySummaryTrigger(prefs, zoneId, now)
+        val lastSummaryDate = WidgetSnapshotStore.readLastSummaryDate(appContext)
+        val summaryTrigger = nextDailySummaryTrigger(prefs, zoneId, now, lastSummaryDate)
         val summaryPi = summaryPendingIntent(appContext)
         if (summaryTrigger != null) {
             alarmManager.setAndAllowWhileIdle(
@@ -102,11 +107,28 @@ object ReminderScheduler {
             alarmManager.cancel(summaryPi)
         }
 
+        scheduleMidnightRollover(appContext, zoneId, clock)
+
         val metaByKey = desired.associate { it.key to it.toMeta() }
         WidgetSnapshotStore.writeScheduledReminders(
             appContext,
             desired.map { it.key }.toSet(),
             metaByKey
+        )
+    }
+
+    fun scheduleMidnightRollover(
+        context: Context,
+        zoneId: ZoneId,
+        clock: Clock = Clock.systemDefaultZone()
+    ) {
+        val appContext = context.applicationContext
+        val alarmManager = appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        val triggerAt = nextMidnightRolloverTrigger(zoneId, clock.instant())
+        alarmManager.setAndAllowWhileIdle(
+            AlarmManager.RTC_WAKEUP,
+            triggerAt.toEpochMilli(),
+            midnightPendingIntent(appContext)
         )
     }
 
@@ -140,6 +162,7 @@ object ReminderScheduler {
             alarmManager.cancel(activityPendingIntent(appContext, key))
         }
         alarmManager.cancel(summaryPendingIntent(appContext))
+        alarmManager.cancel(midnightPendingIntent(appContext))
         WidgetSnapshotStore.writeScheduledReminders(appContext, emptySet(), emptyMap())
         val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
         nm?.cancelAll()
@@ -148,12 +171,26 @@ object ReminderScheduler {
     private fun activityPendingIntent(context: Context, key: String): PendingIntent {
         val intent = Intent(context, ReminderReceiver::class.java).apply {
             action = "app.clingy.ACTION_REMINDER"
+            data = Uri.fromParts("clingy", "reminder", key)
             putExtra(EXTRA_REMINDER_KEY, key)
             putExtra(EXTRA_REMINDER_TYPE, TYPE_ACTIVITY)
         }
         return PendingIntent.getBroadcast(
             context,
             key.hashCode(),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun midnightPendingIntent(context: Context): PendingIntent {
+        val intent = Intent(context, ReminderReceiver::class.java).apply {
+            action = "app.clingy.ACTION_MIDNIGHT_ROLLOVER"
+            putExtra(EXTRA_REMINDER_TYPE, TYPE_MIDNIGHT_ROLLOVER)
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            MIDNIGHT_REQUEST_CODE,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )

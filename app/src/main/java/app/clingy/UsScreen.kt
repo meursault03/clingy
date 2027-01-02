@@ -25,12 +25,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -52,7 +54,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import app.clingy.companions.CompanionMood
+import app.clingy.companions.GestureActor
+import app.clingy.companions.GestureEvent
 import app.clingy.companions.GestureKind
+import app.clingy.companions.InteractionDestination
 import app.clingy.relationship.DateIssue
 import app.clingy.relationship.daysTogether
 import app.clingy.relationship.validateSinceDate
@@ -62,6 +67,8 @@ import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.util.UUID
 import kotlinx.coroutines.delay
+
+private val US_SYNC_TIME_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -74,8 +81,11 @@ fun UsScreen(
     modifier: Modifier = Modifier,
     onOpenNotifications: () -> Unit = onOpenSettings,
     onSendGesture: (GestureKind) -> Unit = {},
-    onAcknowledgeReaction: (UUID) -> Unit = {}
+    onAcknowledgeReaction: (UUID) -> Unit = {},
+    onAcknowledgeReactions: (Collection<UUID>) -> Unit = { ids -> ids.forEach(onAcknowledgeReaction) },
+    onOpenToday: () -> Unit = {}
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val colors = MaterialTheme.colorScheme
     val reducedMotion = rememberReducedMotion()
     val large = LocalDensity.current.fontScale > 1.3f
@@ -105,7 +115,7 @@ fun UsScreen(
     val coupleLabel = "$selfLabel & $partnerLabel"
 
     val lastSyncText = screen.diagnostics.lastSyncedAt?.let { instant ->
-        val time = instant.atZone(home.zoneId).toLocalTime().format(DateTimeFormatter.ofPattern("HH:mm"))
+        val time = instant.atZone(home.zoneId).toLocalTime().format(US_SYNC_TIME_FORMAT)
         stringResource(R.string.widget_updated_at, time)
     } ?: stringResource(R.string.sync_never)
 
@@ -296,14 +306,13 @@ fun UsScreen(
 
         val statusMessage = when {
             activeReaction != null -> {
-                val res = when (activeReaction.kind) {
-                    GestureKind.HUG -> R.string.gesture_received_hug
-                    GestureKind.POKE -> R.string.gesture_received_poke
-                    GestureKind.SURPRISE -> R.string.gesture_received_surprise
-                    GestureKind.GOODNIGHT -> R.string.gesture_received_goodnight
-                    GestureKind.CHEER -> R.string.gesture_received_cheer
-                }
-                stringResource(res, partnerLabel)
+                val copy = gestureInteractionCopy(
+                    context = context,
+                    event = activeReaction,
+                    partnerName = partnerLabel,
+                    agenda = screen.agenda
+                )
+                "${copy.symbol} ${copy.message}"
             }
             localFeedbackKind != null -> {
                 val res = when (val kind = localFeedbackKind!!) {
@@ -370,6 +379,98 @@ fun UsScreen(
             onClick = onRefreshNow
         )
         HorizontalDivider(color = colors.outline.copy(alpha = 0.3f))
+
+        val recentMoments = remember(screen.gestures) {
+            screen.gestures
+                .filter { it.isValid() }
+                .distinctBy { it.id }
+                .sortedWith(compareByDescending<GestureEvent> { it.createdAt }.thenByDescending { it.id.toString() })
+                .take(8)
+        }
+        if (recentMoments.isNotEmpty()) {
+            val unreadIds = remember(screen.gestures, screen.seenGestureIds) {
+                screen.gestures
+                    .filter { it.from == GestureActor.PARTNER && it.isValid() && it.id !in screen.seenGestureIds }
+                    .map { it.id }
+                    .distinct()
+            }
+            val nowInstant = clock.instant()
+            Spacer(Modifier.height(20.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.recent_moments_title),
+                    modifier = Modifier.weight(1f).semantics { heading() },
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                if (unreadIds.isNotEmpty()) {
+                    TextButton(
+                        onClick = { onAcknowledgeReactions(unreadIds) },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text(stringResource(R.string.mark_all_read), fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+            recentMoments.forEach { event ->
+                val isUnread = event.from == GestureActor.PARTNER && event.id !in screen.seenGestureIds
+                val copy = gestureInteractionCopy(
+                    context = context,
+                    event = event,
+                    partnerName = partnerLabel,
+                    agenda = screen.agenda
+                )
+                val timeLabel = formatRelativeTimestamp(context, event.createdAt, nowInstant, home.zoneId)
+                val unreadLabel = if (isUnread) ", ${stringResource(R.string.unread_moment_desc)}" else ""
+                val a11y = "${copy.accessibilityDescription}, $timeLabel$unreadLabel"
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            if (isUnread) onAcknowledgeReaction(event.id)
+                            if (copy.destination == InteractionDestination.TODAY) onOpenToday()
+                        }
+                        .heightIn(min = 56.dp)
+                        .padding(horizontal = 4.dp, vertical = 10.dp)
+                        .semantics(mergeDescendants = true) { contentDescription = a11y },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = copy.symbol,
+                        fontSize = 20.sp,
+                        modifier = Modifier.width(34.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = copy.message,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontWeight = if (isUnread) FontWeight.Bold else FontWeight.Medium
+                            ),
+                            color = colors.onSurface
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = timeLabel,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant
+                        )
+                    }
+                    if (isUnread) {
+                        Spacer(Modifier.width(10.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .background(colors.primary, CircleShape)
+                        )
+                    }
+                }
+                HorizontalDivider(color = colors.outline.copy(alpha = 0.25f))
+            }
+            Spacer(Modifier.height(16.dp))
+        }
     }
 
     if (showDatePicker) {

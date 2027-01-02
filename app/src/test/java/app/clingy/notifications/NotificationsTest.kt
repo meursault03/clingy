@@ -98,6 +98,21 @@ class NotificationsTest {
             now
         )
         assertEquals(Instant.parse("2030-03-05T09:30:00Z"), nextDay)
+
+        // Already fired today -> never double-fire even if time is still ahead
+        val skippedDoubleFire = nextDailySummaryTrigger(
+            NotificationPreferences(dailySummaryEnabled = true, dailySummaryTime = LocalTime.of(8, 0)),
+            fortaleza,
+            now,
+            lastFiredDate = LocalDate.of(2030, 3, 4)
+        )
+        assertEquals(Instant.parse("2030-03-05T11:00:00Z"), skippedDoubleFire)
+    }
+
+    @Test fun midnightRolloverTargetsFiveSecondsPastCoupleMidnight() {
+        val rollover = nextMidnightRolloverTrigger(fortaleza, now)
+        // Next day 2030-03-05 00:00:05 in UTC-3 == 2030-03-05T03:00:05Z
+        assertEquals(Instant.parse("2030-03-05T03:00:05Z"), rollover)
     }
 
     @Test fun noticesRequireMatchingConfirmedRevisionAndExplicitPreference() {
@@ -107,6 +122,7 @@ class NotificationsTest {
         val create = AgendaNotice.CREATED.eventId(entry)
         assertNull(agenda.noticeFor(create, off))
         assertEquals(AgendaNotice.CREATED, agenda.noticeFor(create, off.copy(notifyCreate = true)))
+        assertEquals(AgendaNoticeDetail(AgendaNotice.CREATED, "Trip"), agenda.noticeDetailFor(create, off.copy(notifyCreate = true)))
         val edited = entry.copy(revision = 2, completed = true)
         val latest = Agenda(listOf(edited))
         val complete = AgendaNotice.COMPLETED.eventId(edited)
@@ -115,6 +131,7 @@ class NotificationsTest {
         assertNull(latest.noticeFor(complete, off.copy(notifyTogetherEdit = true)))
         assertEquals(AgendaNotice.COMPLETED, latest.noticeFor(complete, off.copy(notifyComplete = true)))
         assertEquals(AgendaNotice.SHARED_EDIT, latest.noticeFor(shared, off.copy(notifyTogetherEdit = true)))
+        assertEquals(AgendaNoticeDetail(AgendaNotice.COMPLETED, "Trip"), latest.noticeDetailFor(complete, off.copy(notifyComplete = true)))
         val pending = Agenda(listOf(edited.copy(pending = true)))
         assertNull(pending.noticeFor(complete, off.copy(notifyComplete = true)))
     }

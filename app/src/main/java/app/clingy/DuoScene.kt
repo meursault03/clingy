@@ -61,6 +61,8 @@ object DuoPalette {
     val ScarfRed = Color(0xFFF23A21)
 }
 
+private val SurpriseSparkleColors = listOf(DuoPalette.CoralHeart, DuoPalette.DogLash, Color(0xFF536CC8))
+
 // Clean grain-matched fur source rectangles inside hug_duo.png (540x512).
 private val CatFurPatchOffset = IntOffset(180, 134)
 private val DogFurPatchOffset = IntOffset(335, 111)
@@ -117,6 +119,8 @@ fun DuoScene(
     val reducedMotion = rememberReducedMotion()
     val lidPath = remember { Path() }
     val coverPath = remember { Path() }
+    val heartPath = remember { Path() }
+    val sleepPath = remember { Path() }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val haptics = LocalHapticFeedback.current
     val interactionSource = remember { MutableInteractionSource() }
@@ -272,11 +276,11 @@ fun DuoScene(
                 }
             }
             if (sleepAmount > 0f) {
-                drawSleepMarks()
+                drawSleepMarks(sleepPath)
             }
             if (allowAnimated) {
                 val wave = heartProgress.value
-                if (wave > 0.01f && wave < 0.99f) drawRestrainedHeart(wave)
+                if (wave > 0.01f && wave < 0.99f) drawRestrainedHeart(wave, heartPath)
                 val rp = reactionProgress.value
                 val kind = activeReactionKind
                 if (kind != null && rp > 0.01f && rp < 0.99f) {
@@ -330,7 +334,7 @@ private fun DrawScope.drawTexturedEyelid(
     )
 }
 
-private fun DrawScope.drawRestrainedHeart(progress: Float) {
+private fun DrawScope.drawRestrainedHeart(progress: Float, heart: Path) {
     // Gentle rise and smooth fade-in/out using triangle-like bell curve.
     val visibility = when {
         progress < 0.2f -> progress / 0.2f
@@ -341,7 +345,8 @@ private fun DrawScope.drawRestrainedHeart(progress: Float) {
     val cy = size.height * (0.11f - 0.07f * progress)
     val s = size.width * (0.032f + 0.016f * visibility)
     translate(left = cx, top = cy) {
-        val heart = Path().apply {
+        heart.apply {
+            reset()
             moveTo(0f, s * 0.9f)
             cubicTo(-s * 1.4f, -s * 0.1f, -s * 0.8f, -s * 1.25f, 0f, -s * 0.35f)
             cubicTo(s * 0.8f, -s * 1.25f, s * 1.4f, -s * 0.1f, 0f, s * 0.9f)
@@ -351,11 +356,12 @@ private fun DrawScope.drawRestrainedHeart(progress: Float) {
     }
 }
 
-private fun DrawScope.drawSleepMarks() {
+private fun DrawScope.drawSleepMarks(path: Path) {
     val stroke = Stroke(width = size.width * 0.014f, cap = StrokeCap.Round)
     val ink = DuoPalette.DogLash.copy(alpha = 0.72f)
     fun drawZ(cx: Float, cy: Float, r: Float) {
-        val path = Path().apply {
+        path.apply {
+            reset()
             moveTo(cx - r, cy - r)
             lineTo(cx + r, cy - r)
             lineTo(cx - r, cy + r)
@@ -396,13 +402,12 @@ private fun DrawScope.drawSurpriseSparkles(progress: Float) {
     val cx = size.width * 0.50f
     val cy = size.height * (0.17f - 0.06f * progress)
     val spread = size.width * (0.06f + 0.10f * progress)
-    val colors = listOf(DuoPalette.CoralHeart, DuoPalette.DogLash, Color(0xFF536CC8))
     for (i in 0 until 6) {
         val angle = (i * 60.0 + 15.0) * PI / 180.0
         val px = cx + (cos(angle) * spread).toFloat()
         val py = cy + (sin(angle) * spread * 0.55f).toFloat()
         drawCircle(
-            color = colors[i % colors.size].copy(alpha = visibility * 0.9f),
+            color = SurpriseSparkleColors[i % SurpriseSparkleColors.size].copy(alpha = visibility * 0.9f),
             radius = size.width * 0.018f,
             center = Offset(px, py)
         )

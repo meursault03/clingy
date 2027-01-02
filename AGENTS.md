@@ -16,17 +16,34 @@ Android couple-agenda app (Kotlin, Jetpack Compose, Glance, Firebase, Cloudflare
 - Record screenshot baselines: `./gradlew recordRoborazziDebug --tests "app.clingy.ScreenshotTest"`
 - Verify screenshots: `./gradlew verifyRoborazziDebug --tests "app.clingy.ScreenshotTest"`
 - Build debug APK: `./gradlew assembleDebug`
-- Instrumented tests (device required): `./gradlew connectedDebugAndroidTest`
+- Instrumented tests (emulator/device required): `./gradlew connectedDebugAndroidTest`
+
+## Emulator & ADB (`Pixel_10_Pro`)
+- **AVD**: `Pixel_10_Pro` (`android-37.1`, `google_apis_playstore_ps16k`, `x86_64`, `/dev/kvm` available).
+- **Use SDK `adb`**: `/usr/bin/adb` precedes `$ANDROID_HOME/platform-tools` in `$PATH`. Always call `$ANDROID_HOME/platform-tools/adb` (version-matched with SDK tools).
+- **Run outside the sandbox**: `adb` and `emulator` need host `tcp:5037`; inside the sandbox `adb` fails with `smartsocket ... Address already in use`.
+- **Stale locks**: If `pgrep -f qemu-system` is empty and `~/.android/avd/Pixel_10_Pro.avd/*.lock` exists, remove those stale locks before booting.
+- **Headless boot (Wayland-safe)** (`DISPLAY` may be unset):
+  ```bash
+  "$ANDROID_HOME/emulator/emulator" -avd Pixel_10_Pro -no-window -no-audio -no-boot-anim -no-snapshot-save
+  ```
+  Launch as a background daemon, then wait for boot:
+  ```bash
+  "$ANDROID_HOME/platform-tools/adb" wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != "1" ]; do sleep 2; done'
+  ```
+- **Visual/windowed mode**: Set `QT_QPA_PLATFORM=xcb` if the emulator window fails on Wayland. Prefer Roborazzi JVM tests for routine UI checks.
+- **AVD/SDK CLI**: `sdkmanager`/`avdmanager` live in `$ANDROID_HOME/cmdline-tools/latest/bin` (not on `$PATH`).
 
 ## Repo Map
 - Pure Kotlin domain (zero Android/Firebase/Compose imports):
   - `app/src/main/java/app/clingy/schedule/` — `Agenda`, `Draft`, `Entry`, `Recurrence`, `CalendarMonth`, `Sync`
   - `app/src/main/java/app/clingy/relationship/` — `HomeSpace`, `CoupleNames`, days-together rules
-  - `app/src/main/java/app/clingy/notifications/` — reminder offsets & scheduling rules
-- ViewModel & Compose UI: `app/src/main/java/app/clingy/` (`AgendaModel.kt`, `MainActivity.kt`, `Today.kt`, `CalendarScreen.kt`, `UsScreen.kt`, `ActivityEditor.kt`, `SettingsScreen.kt`, `DateTimePickers.kt`)
+  - `app/src/main/java/app/clingy/notifications/` — `Notifications`, `AgendaNotice` (reminder & alert rules)
+  - `app/src/main/java/app/clingy/companions/` — `Gestures` (RF09 synced gestures)
+- ViewModel & Compose UI: `app/src/main/java/app/clingy/` (`AgendaModel.kt`, `MainActivity.kt`, `Today.kt`, `CalendarScreen.kt`, `UsScreen.kt`, `ActivityEditor.kt`, `SettingsScreen.kt`, `DateTimePickers.kt`, `InteractionPresentation.kt`, `ThemePreference.kt`, `AppUpdateSection.kt`, `ClingyMotion.kt`)
 - Duo illustration & motion: `app/src/main/java/app/clingy/DuoScene.kt` (`DuoPalette` + textured blink)
-- Data & sync layer: `app/src/main/java/app/clingy/data/` (gateways, mappers, FCM, WorkManager, widget store)
-- Glance widgets: `app/src/main/java/app/clingy/widget/` (`TodayWidget`, `UsWidget`)
+- Data & sync layer: `app/src/main/java/app/clingy/data/` (gateways, mappers, FCM, WorkManager, `ReminderReceiver`, `ReminderScheduler`, `AppUpdates`, `WidgetSnapshotStore`)
+- Glance widgets: `app/src/main/java/app/clingy/widget/` (`TodayWidget`, `UsWidget`, `WidgetCommon`)
 - Firestore rules & emulator suite: `firestore.rules`, `firebase-tests/firestore.rules.test.mjs`
 - Push relay Worker: `worker/src/`, `worker/test/worker.test.mjs`
 - Static guardrails & snapshots: `detekt.yml`, `app/src/test/snapshots/`
